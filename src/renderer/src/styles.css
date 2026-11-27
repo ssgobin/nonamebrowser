@@ -1,0 +1,22 @@
+:root {
+  color-scheme: dark;
+  color: #f2f2f4;
+  background: #141416;
+  font-family: system-ui, sans-serif;
+}
+
+body {
+  margin: 0;
+}
+
+main {
+  display: grid;
+  min-height: 100vh;
+  place-items: center;
+}
+
+h1 {
+  margin: 0;
+  font-size: 2rem;
+  font-weight: 600;
+}
