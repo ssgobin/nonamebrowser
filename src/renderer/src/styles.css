@@ -20,3 +20,13 @@ h1 {
   font-size: 2rem;
   font-weight: 600;
 }
+
+.app-heading {
+  text-align: center;
+}
+
+.app-version {
+  margin: 0.5rem 0 0;
+  color: #aaaab2;
+  font-size: 0.875rem;
+}

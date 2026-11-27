@@ -1,0 +1,9 @@
+node_modules/
+out/
+coverage/
+test-results/
+package-lock.json
+
+# Documentos de especificação e instruções do repositório
+AGENTS.md
+docs/

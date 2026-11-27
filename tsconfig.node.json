@@ -4,5 +4,11 @@
     "lib": ["ES2024"],
     "types": ["node", "vite/client"]
   },
-  "include": ["electron.vite.config.ts", "src/main/**/*.ts", "src/preload/**/*.ts"]
+  "include": [
+    "electron.vite.config.ts",
+    "vitest.config.mts",
+    "src/main/**/*.ts",
+    "src/preload/**/*.ts",
+    "tests/unit/node/**/*.ts"
+  ]
 }

@@ -1,12 +1,5 @@
 import { createRoot } from 'react-dom/client'
-
-function App() {
-  return (
-    <main>
-      <h1>Nox Browser</h1>
-    </main>
-  )
-}
+import { App } from './App'
 
 const container = document.getElementById('root')
 

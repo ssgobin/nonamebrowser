@@ -51,7 +51,9 @@ Os dois primeiros dígitos do identificador indicam a fase. As fases agrupam ár
 | `04-02` | Seleção de abas | Alternar a view ativa e preservar as páginas de segundo plano. | `04-01` | Alternar entre duas abas muda o conteúdo visível e mantém o estado da página em segundo plano. | Pendente |
 | `04-03` | Fechamento de abas | Encerrar `WebContents` e liberar views e listeners ao fechar uma aba ou janela. | `04-02` | Fechar uma aba seleciona a próxima opção válida. Cancelar a saída conserva a aba, e encerrar a janela libera views anexadas, desanexadas e interna. | Pendente |
 | `04-04` | Estado das abas no renderer | Publicar pelo IPC o estado confirmado das abas com revisão crescente por janela. | `02-05`, `03-04`, `04-03` | A interface recupera o estado ao recarregar e ignora revisões antigas. Comandos e respostas respeitam a janela e a sessão autorizadas. | Pendente |
-| `04-05` | Recuperação de views | Recuperar o estado após falha de um `WebContents`. | `03-04`, `04-04` | Uma falha externa preserva a aba e permite recriá-la. Se a interface falhar, o conteúdo externo fica oculto até a recuperação do estado e do layout. | Pendente |
+| `04-05` | Recuperação de views | Recuperar o estado após falha de um `WebContents`. | `03-04`, `04-04` | Uma falha externa preserva a aba e permite recriá-la. Se a interface falhar, o conteúdo externo fica oculto até a recuperação do estado e do layout. | Parcial |
+
+A tarefa `07.2` antecipou a recuperação do renderer interno com um limite de tentativas e encerramento após aviso nativo. Em `04-05` ainda faltam a recuperação de páginas externas e a coordenação da visibilidade dessas páginas com a restauração do estado e do layout da interface.
 
 ## 5. Interface visual
 
