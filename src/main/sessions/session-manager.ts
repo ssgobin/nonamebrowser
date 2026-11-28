@@ -47,7 +47,8 @@ class PrivateSession<Partition extends ManagedSession> {
     contents.once('destroyed', () => {
       this.#contents.delete(contents)
       if (this.#contents.size === 0) {
-        void this.dispose().catch(() => console.error('Falha ao limpar uma sessão privada.'))
+        // O erro permanece na promessa de limpeza para os consumidores do perfil.
+        void this.dispose().catch(() => {})
       }
     })
   }

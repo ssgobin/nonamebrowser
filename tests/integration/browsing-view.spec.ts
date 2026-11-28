@@ -1,6 +1,7 @@
 import { expect } from '@playwright/test'
 import type { ElectronApplication } from '@playwright/test'
 import { test } from './electron.fixture'
+import { navigatePage } from './navigation-command'
 
 async function readLayout(application: ElectronApplication) {
   return application.evaluate(({ BaseWindow, WebContentsView }) => {
@@ -78,10 +79,11 @@ test('mantém a interface no topo e redimensiona a view de navegação', async (
     .not.toBe(before.content.width)
   const { content, internal, browsing, nativeViews } = await readLayout(application)
   expect(nativeViews).toBe(true)
-  expect(internal).toEqual({ x: 0, y: 0, width: content.width, height: 88 })
-  expect(browsing).toEqual({ x: 0, y: 88, width: content.width, height: content.height - 88 })
+  expect(internal).toEqual({ x: 0, y: 0, width: content.width, height: 112 })
+  expect(browsing).toEqual({ x: 0, y: 112, width: content.width, height: content.height - 112 })
   expect(browsing.height).not.toBe(before.browsing.height)
   await expect(interfacePage.getByRole('heading', { name: 'Nox Browser' })).toBeVisible()
+  await expect(interfacePage.getByRole('textbox', { name: 'Endereço ou pesquisa' })).toBeVisible()
 })
 
 test.describe('página inicial indisponível', () => {
@@ -89,46 +91,76 @@ test.describe('página inicial indisponível', () => {
 
   test('informa a falha de carregamento e mantém a interface visível', async ({
     application,
-    interfacePage
+    interfacePage,
+    homePage
   }) => {
     await expect
       .poll(() =>
         application.evaluate(({ BaseWindow }) => BaseWindow.getAllWindows()[0].getTitle())
       )
       .toContain('Não foi possível carregar a página')
-    expect((await readLayout(application)).browsingVisible).toBe(false)
-    await expect(interfacePage.getByRole('heading', { name: 'Nox Browser' })).toBeVisible()
+    const layout = await readLayout(application)
+    expect(layout.browsingVisible).toBe(false)
+    expect(layout.internal.height).toBe(layout.content.height)
+    await expect(interfacePage.getByRole('alert')).toContainText(homePage)
+    await expect(interfacePage.getByRole('button', { name: 'Tentar novamente' })).toBeEnabled()
   })
 })
 
-test('descarta o WebContents externo quando o renderer falha e preserva a interface', async ({
+test('recupera o renderer externo após nova tentativa e mantém a janela e o histórico', async ({
   application,
-  interfacePage
+  interfacePage,
+  localPage
 }) => {
   await expect.poll(async () => (await readLayout(application)).browsingVisible).toBe(true)
+  expect(await navigatePage(interfacePage, localPage.url)).toEqual({
+    ok: true,
+    value: { url: localPage.url }
+  })
   const result = await application.evaluate(async ({ BaseWindow, WebContentsView }) => {
     const [window] = BaseWindow.getAllWindows()
     const browsing = window.contentView.children[1]
     if (!(browsing instanceof WebContentsView)) throw new Error('View de navegação ausente.')
     const contents = browsing.webContents
+    const processId = contents.getOSProcessId()
     await new Promise<void>((resolve) => {
-      contents.once('destroyed', resolve)
+      contents.once('render-process-gone', () => resolve())
       contents.forcefullyCrashRenderer()
     })
     return {
-      destroyed: contents.isDestroyed(),
-      children: window.contentView.children.length,
-      title: window.getTitle()
+      viewId: contents.id,
+      processId,
+      crashed: contents.isCrashed()
     }
   })
 
-  expect(result).toEqual({
-    destroyed: true,
-    children: 1,
-    title: 'Nox Browser — O processo da página foi encerrado'
-  })
+  expect(result.crashed).toBe(true)
+  await expect(interfacePage.getByRole('alert')).toContainText('O processo da página foi encerrado')
+  await expect(interfacePage.getByRole('alert')).toContainText(localPage.url)
+  await expect(
+    interfacePage.getByRole('button', { name: 'Voltar à página anterior' })
+  ).toBeVisible()
+  expect((await readLayout(application)).browsingVisible).toBe(false)
   await expect(interfacePage.getByRole('heading', { name: 'Nox Browser' })).toBeVisible()
   await expect(interfacePage.getByText(/^Versão /)).toBeVisible()
+  await interfacePage.getByRole('button', { name: 'Tentar novamente' }).click()
+  await expect(interfacePage.getByRole('alert')).toHaveCount(0)
+  await expect.poll(async () => (await readLayout(application)).browsingVisible).toBe(true)
+  const recovered = await application.evaluate(({ BaseWindow, WebContentsView }) => {
+    const browsing = BaseWindow.getAllWindows()[0].contentView.children[1]
+    if (!(browsing instanceof WebContentsView)) throw new Error('View de navegação ausente.')
+    const contents = browsing.webContents
+    return {
+      viewId: contents.id,
+      processId: contents.getOSProcessId(),
+      crashed: contents.isCrashed(),
+      canGoBack: contents.navigationHistory.canGoBack()
+    }
+  })
+  expect(recovered.viewId).toBe(result.viewId)
+  expect(recovered.processId).not.toBe(result.processId)
+  expect(recovered.crashed).toBe(false)
+  expect(recovered.canGoBack).toBe(true)
 })
 
 test('oculta a página externa durante a recuperação da interface', async ({ application }) => {

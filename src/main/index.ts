@@ -1,4 +1,5 @@
 import { app, Menu, session } from 'electron'
+import { logDiagnostic } from './diagnostics'
 import { registerIpcHandlers } from './ipc'
 import { SessionManager } from './sessions/session-manager'
 import { registerInternalScheme } from './windows/internal-ui'
@@ -17,7 +18,7 @@ void app
     const sessions = new SessionManager(session.fromPartition)
     return openMainWindow(sessions, ipc.authorizeInternalRenderer)
   })
-  .catch((error: unknown) => {
-    console.error('Falha ao iniciar o Nox Browser.', error)
+  .catch(() => {
+    logDiagnostic('startupFailed')
     app.exit(1)
   })

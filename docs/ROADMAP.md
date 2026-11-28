@@ -53,7 +53,7 @@ Os dois primeiros dígitos do identificador indicam a fase. As fases agrupam ár
 | `04-04` | Estado das abas no renderer | Publicar pelo IPC o estado confirmado das abas com revisão crescente por janela. | `02-05`, `03-04`, `04-03` | A interface recupera o estado ao recarregar e ignora revisões antigas. Comandos e respostas respeitam a janela e a sessão autorizadas. | Pendente |
 | `04-05` | Recuperação de views | Recuperar o estado após falha de um `WebContents`. | `03-04`, `04-04` | Uma falha externa preserva a aba e permite recriá-la. Se a interface falhar, o conteúdo externo fica oculto até a recuperação do estado e do layout. | Parcial |
 
-A tarefa `07.2` antecipou a recuperação do renderer interno com um limite de tentativas e encerramento após aviso nativo. Em `04-05` ainda faltam a recuperação de páginas externas e a coordenação da visibilidade dessas páginas com a restauração do estado e do layout da interface.
+A tarefa `07.2` antecipou a recuperação do renderer interno com um limite de tentativas e encerramento após aviso nativo. A tarefa 20 acrescentou a recuperação sob demanda do processo de conteúdo externo. A tarefa `22.4` acrescentou a substituição controlada da view externa destruída, com retorno à página inicial interna. A integração desses fluxos com o ciclo de vida de múltiplas abas permanece em `04-05`.
 
 ## 5. Interface visual
 

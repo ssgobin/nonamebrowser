@@ -11,8 +11,11 @@ import type { ElectronApplication, JSHandle, Page } from '@playwright/test'
 import type { WebContents } from 'electron'
 
 export const internalUrl = 'nox://app/index.html'
+export const mixedContentFixtureHost = 'mixed-content.nox.test'
 
-type Fixtures = {
+type LaunchOptions = { fakeMediaDevices: boolean; mapMixedContentHost: boolean }
+
+type Fixtures = LaunchOptions & {
   runApplication: ReturnType<typeof createApplicationRunner>
   application: ElectronApplication
   interfacePage: Page
@@ -59,7 +62,7 @@ async function closeApplication(
   }
 }
 
-function createApplicationRunner(profile: string, homePage: string) {
+function createApplicationRunner(profile: string, homePage: string, options: LaunchOptions) {
   // eslint-disable-next-line no-unused-vars -- Assinatura do callback que recebe a instância.
   return async (use: (application: ElectronApplication) => Promise<void>) => {
     const env: Record<string, string> = {}
@@ -96,6 +99,13 @@ function createApplicationRunner(profile: string, homePage: string) {
           `--user-data-dir=${profile}`,
           '--disable-background-networking',
           '--remote-debugging-address=127.0.0.1',
+          ...(options.fakeMediaDevices ? ['--use-fake-device-for-media-stream'] : []),
+          ...(options.mapMixedContentHost
+            ? [
+                `--host-resolver-rules=MAP ${mixedContentFixtureHost} 127.0.0.1`,
+                '--no-proxy-server'
+              ]
+            : []),
           entry
         ],
         env,
@@ -150,6 +160,14 @@ async function serveLocalPage(title: string) {
       request.socket.destroy()
       return
     }
+    if (request.url === '/redirect') {
+      response.writeHead(302, { Location: '/final' }).end()
+      return
+    }
+    if (request.url === '/redirect-blocked') {
+      response.writeHead(302, { Location: internalUrl }).end()
+      return
+    }
     response.setHeader('Content-Type', 'text/html; charset=utf-8')
     response.end(`<!doctype html><title>${title}</title><h1>${title}</h1>`)
   })
@@ -174,6 +192,8 @@ async function serveLocalPage(title: string) {
 
 export const test = base.extend<Fixtures>({
   homePageUnavailable: [false, { option: true }],
+  fakeMediaDevices: [false, { option: true }],
+  mapMixedContentHost: [false, { option: true }],
 
   homePage: async ({ homePageUnavailable }, use) => {
     const page = await serveLocalPage('Página inicial de teste')
@@ -184,10 +204,12 @@ export const test = base.extend<Fixtures>({
     }
   },
 
-  runApplication: async ({ homePage }, use) => {
+  runApplication: async ({ homePage, fakeMediaDevices, mapMixedContentHost }, use) => {
     const profile = await mkdtemp(join(await realpath(tmpdir()), 'nox-integration-'))
     try {
-      await use(createApplicationRunner(profile, homePage))
+      await use(
+        createApplicationRunner(profile, homePage, { fakeMediaDevices, mapMixedContentHost })
+      )
     } finally {
       await rm(profile, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 })
     }

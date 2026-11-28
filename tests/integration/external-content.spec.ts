@@ -26,7 +26,13 @@ async function listen(server: Server, scheme: 'http' | 'https'): Promise<string>
 
 const test = electronTest.extend<{
   externalView: JSHandle<ExternalView>
-  webFixtures: { httpUrl: string; httpsUrl: string; paths: string[] }
+  webFixtures: {
+    httpUrl: string
+    httpsUrl: string
+    paths: string[]
+    tlsConnections(): number
+    httpsRequests(): number
+  }
 }>({
   externalView: async ({ application }, use) => {
     const externalView = await application.evaluateHandle(
@@ -93,13 +99,25 @@ const test = electronTest.extend<{
           .end('<!doctype html><title>Fixture web</title><h1>Fixture web</h1>')
       }
     })
+    let tlsConnections = 0
+    let httpsRequests = 0
     const https = createHttpsServer({ key, cert }, (_request, response) => {
+      httpsRequests += 1
       response.end('Esta resposta exige que o cliente aceite o certificado de teste.')
+    })
+    https.on('connection', () => {
+      tlsConnections += 1
     })
 
     try {
       const [httpUrl, httpsUrl] = await Promise.all([listen(http, 'http'), listen(https, 'https')])
-      await use({ httpUrl, httpsUrl, paths })
+      await use({
+        httpUrl,
+        httpsUrl,
+        paths,
+        tlsConnections: () => tlsConnections,
+        httpsRequests: () => httpsRequests
+      })
     } finally {
       await Promise.all(
         [http, https].map(async (server) => {
@@ -335,4 +353,29 @@ test('mantém o erro TLS do Chromium para o certificado local não confiável', 
   }, `${webFixtures.httpsUrl}/`)
 
   expect(error).toContain('ERR_CERT_AUTHORITY_INVALID')
+})
+
+test('mostra a falha de certificado na interface interna e mantém o bloqueio após nova tentativa', async ({
+  homePage,
+  interfacePage,
+  webFixtures
+}) => {
+  const input = interfacePage.getByRole('textbox', { name: 'Endereço ou pesquisa' })
+  await expect(input).toHaveValue(homePage)
+  const url = `${webFixtures.httpsUrl}/`
+  await input.fill(url)
+  await input.press('Enter')
+  const panel = interfacePage.getByRole('region', { name: 'Certificado de segurança inválido' })
+  await expect(panel.getByText(url, { exact: true })).toBeVisible()
+  expect(await panel.getByRole('button').allTextContents()).toEqual([
+    'Tentar novamente',
+    'Voltar à página anterior'
+  ])
+  const beforeRetry = webFixtures.tlsConnections()
+
+  await panel.getByRole('button', { name: 'Tentar novamente' }).click()
+  await expect.poll(webFixtures.tlsConnections).toBeGreaterThan(beforeRetry)
+  await expect(panel.getByRole('button', { name: 'Tentar novamente' })).toBeEnabled()
+  expect(webFixtures.httpsRequests()).toBe(0)
+  await expect(panel).not.toContainText('ERR_CERT')
 })

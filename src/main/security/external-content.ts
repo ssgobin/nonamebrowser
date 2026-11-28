@@ -1,4 +1,5 @@
 import type { Event, Session, WebContents, WebPreferences } from 'electron'
+import { isWebUrl } from '../../shared/web-url.ts'
 
 export type RestrictedSession = Pick<
   Session,
@@ -12,7 +13,7 @@ export type RestrictedSession = Pick<
 }
 
 const externalSessions = new WeakSet<RestrictedSession>()
-const protectedContents = new WeakSet<WebContents>()
+const protectedContents = new WeakMap<WebContents, { contained: boolean }>()
 
 export function configureRestrictedSession(session: RestrictedSession): void {
   session.setPermissionCheckHandler(() => false)
@@ -57,9 +58,7 @@ export function parseExternalNavigationUrl(destination: string, isMainFrame = tr
   const url = URL.parse(destination)
   if (!url) return null
 
-  if (url.protocol === 'http:' || url.protocol === 'https:') {
-    return url.hostname && !url.username && !url.password ? url : null
-  }
+  if (isWebUrl(url)) return url
 
   if (!isMainFrame && (url.href === 'about:blank' || url.href === 'about:srcdoc')) {
     return url
@@ -76,19 +75,35 @@ export function installExternalNavigationPolicy(contents: WebContents): void {
   requireExternalSession(contents.session)
   if (protectedContents.has(contents)) return
 
+  const policy = { contained: false }
+  function containDisallowedNavigation(_event: Event, url: string): void {
+    // Algumas navegações internas do Chromium não passam pelo evento cancelável.
+    if (policy.contained || parseExternalNavigationUrl(url)) return
+
+    policy.contained = true
+    contents.close({ waitForBeforeUnload: false })
+  }
+
   contents.on('will-frame-navigate', preventDisallowedNavigation)
   contents.on('will-redirect', preventDisallowedNavigation)
-  contents.on('did-navigate', (_event, url) => {
-    // Algumas navegações internas do Chromium não passam pelo evento cancelável.
-    if (!parseExternalNavigationUrl(url)) contents.close({ waitForBeforeUnload: false })
+  contents.on('did-navigate', containDisallowedNavigation)
+  contents.once('destroyed', () => {
+    contents.off('will-frame-navigate', preventDisallowedNavigation)
+    contents.off('will-redirect', preventDisallowedNavigation)
+    contents.off('did-navigate', containDisallowedNavigation)
   })
   contents.setWindowOpenHandler(() => ({ action: 'deny' }))
-  protectedContents.add(contents)
+  protectedContents.set(contents, policy)
+}
+
+export function wasContainedByNavigationPolicy(contents: WebContents): boolean {
+  return protectedContents.get(contents)?.contained === true
 }
 
 export async function loadExternalUrl(contents: WebContents, destination: string): Promise<void> {
-  if (!protectedContents.has(contents)) {
-    throw new Error('As políticas de navegação externa ainda não foram instaladas.')
+  const policy = protectedContents.get(contents)
+  if (!policy || policy.contained) {
+    throw new Error('O conteúdo externo não está apto para navegação.')
   }
   requireExternalSession(contents.session)
 

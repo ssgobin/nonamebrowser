@@ -122,3 +122,20 @@ test('mantém a partição encerrada quando a limpeza falha', async () => {
   expect(replacement.session).not.toBe(session)
   await replacement.dispose()
 })
+
+test('mantém a falha de limpeza automática na promessa sem registrar atividade privada', async () => {
+  const log = vi.spyOn(console, 'error').mockImplementation(() => {})
+  try {
+    const profile = new SessionManager(() => new TestSession()).createPrivateSession()
+    const session = profile.session
+    session.clearData.mockRejectedValueOnce(new Error('https://site.test/pasta?token=segredo'))
+    const contents = new TestContents(session)
+    profile.trackWebContents(contents)
+    contents.destroy()
+
+    await expect(profile.dispose()).rejects.toThrow('Falha ao limpar os dados')
+    expect(log).not.toHaveBeenCalled()
+  } finally {
+    log.mockRestore()
+  }
+})

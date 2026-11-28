@@ -21,22 +21,19 @@ export function createIpcSenderPolicy() {
     }
   }
 
-  function accepts(event: IpcSender): boolean {
+  function acceptsFrame(sender: SenderContents, frame: SenderFrame | null): boolean {
     try {
-      const { sender, senderFrame } = event
       const expected = registered.get(sender)
 
       return (
         expected !== undefined &&
         !sender.isDestroyed() &&
         !sender.isCrashed() &&
-        senderFrame !== null &&
-        !senderFrame.isDestroyed() &&
-        !senderFrame.detached &&
-        senderFrame === sender.mainFrame &&
-        senderFrame.processId === event.processId &&
-        senderFrame.routingId === event.frameId &&
-        matchesInternalDocument(senderFrame.origin, senderFrame.url, expected)
+        frame !== null &&
+        !frame.isDestroyed() &&
+        !frame.detached &&
+        frame === sender.mainFrame &&
+        matchesInternalDocument(frame.origin, frame.url, expected)
       )
     } catch {
       // Electron pode invalidar o frame antes que suas propriedades sejam lidas.
@@ -44,5 +41,19 @@ export function createIpcSenderPolicy() {
     }
   }
 
-  return { register, accepts }
+  function accepts(event: IpcSender): boolean {
+    try {
+      const { sender, senderFrame } = event
+      return (
+        senderFrame !== null &&
+        acceptsFrame(sender, senderFrame) &&
+        senderFrame.processId === event.processId &&
+        senderFrame.routingId === event.frameId
+      )
+    } catch {
+      return false
+    }
+  }
+
+  return { register, accepts, acceptsFrame }
 }

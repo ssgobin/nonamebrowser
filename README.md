@@ -11,7 +11,15 @@ npm install
 npm run dev
 ```
 
-Na primeira execução, o npm prepara o binário oficial do Electron. O servidor de desenvolvimento roda localmente em `127.0.0.1:5173`. Mantenha essa porta disponível. Com acesso à rede, confira **Nox Browser** e a versão no topo e o conteúdo de `example.com` abaixo. Redimensione a janela e verifique se a página acompanha a área abaixo do cabeçalho. Feche a janela para encerrar a execução.
+Na primeira execução, o npm prepara o binário oficial do Electron. O servidor de desenvolvimento roda localmente em `127.0.0.1:5173`. Mantenha essa porta disponível. Com acesso à rede, confira **Nox Browser** e a versão no topo e o conteúdo de `example.com` abaixo.
+
+Para validar a barra, digite `example.com` e pressione Enter. Confira o endereço HTTPS confirmado no campo. Digite `React TypeScript tutorial` e pressione Enter para abrir os resultados no DuckDuckGo. Se houver um servidor local na porta 3000, `localhost:3000` abre esse endereço por HTTP.
+
+Abra três páginas pela barra de endereço e use **Voltar** e **Avançar**. Confira se o campo mostra o destino confirmado e se os botões ficam desabilitados nas extremidades do histórico. Clique em uma página e repita com Alt+← e Alt+→.
+
+Use **Recarregar**, Ctrl+R ou F5 para recarregar a página. Ctrl+Shift+R e Ctrl+F5 ignoram o cache da página. Durante um carregamento, o botão muda para **Interromper carregamento**. Ao concluir ou interromper a carga, o indicador desaparece. Para reproduzir um carregamento controlado em loopback, execute `npm run test:integration -- tests/integration/navigation-loading.spec.ts`.
+
+Clique na página e pressione Ctrl+L para focar a barra e selecionar seu conteúdo. Digite um rascunho e pressione Escape para restaurar o endereço atual. Redimensione a janela e confira se a barra continua acessível. Feche a janela para encerrar a execução.
 
 ## Qualidade do código
 
@@ -60,7 +68,7 @@ npm run build
 npm run preview
 ```
 
-O build gera os arquivos em `out/`. A prévia abre a interface compilada em `nox://app/index.html` e carrega a página fixa em uma view separada. Se a carga falhar, confira o aviso no título da janela e a interface local ainda visível. Para tentar novamente nesta versão, feche e reabra a janela. Use `npm ci` para reinstalar as versões do lockfile.
+O build gera os arquivos em `out/`. A prévia abre a interface compilada em `nox://app/index.html` e carrega a página fixa em uma view separada. Em caso de falha, a interface mostra o endereço e as ações disponíveis. Use **Tentar novamente** para carregar o mesmo destino ou **Voltar à página anterior** para sair da tela de erro quando houver uma página anterior. Para reproduzir a falha de conexão e a recuperação com um servidor local, execute `npm run test:integration -- tests/integration/navigation-errors.spec.ts`. Use `npm ci` para reinstalar as versões do lockfile.
 
 ## Verificar a recuperação do renderer no Windows
 
@@ -68,7 +76,7 @@ A aplicação usa processos renderer distintos para a interface e para a página
 
 ```powershell
 npm run test:integration -- --grep 'recupera o renderer interno'
-npm run test:integration -- --grep 'descarta o WebContents externo'
+npm run test:integration -- --grep 'recupera o renderer externo'
 ```
 
-O primeiro cenário confirma a recuperação da interface interna. O segundo confirma o descarte da página, o aviso no título da janela e a continuidade da interface local.
+O primeiro cenário confirma a recuperação da interface interna. O segundo confirma a tela de erro externa e a criação de um novo processo de conteúdo após **Tentar novamente**, com o histórico preservado.

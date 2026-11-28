@@ -56,7 +56,73 @@ O renderer sinaliza mudanças de layout por um contrato restrito. O main valida 
 1. O renderer chama uma operação específica da ponte, como criar uma aba, navegar ou cancelar um download. O preload usa canais fixos de `ipcRenderer.invoke` e recebe eventos definidos pelo contrato. A ponte oferece somente métodos e dados serializáveis, sem acesso genérico a `ipcRenderer`, ao objeto de evento ou a APIs do Electron e do sistema. [API contextBridge](https://www.electronjs.org/docs/latest/api/context-bridge) · [API ipcMain](https://www.electronjs.org/docs/latest/api/ipc-main)
 2. O main confere se o `WebContents` remetente é a interface interna registrada e ativa para aquela janela, se `senderFrame` é o frame principal esperado e se a origem efetiva do frame corresponde exatamente à origem interna permitida naquele ambiente. Frame ausente, origem opaca e remetente desconhecido são rejeitados. O contexto de janela e sessão vem do registro do main. [Validação do remetente no Electron](https://www.electronjs.org/docs/latest/tutorial/security#17-validate-the-sender-of-all-ipc-messages) · [API WebFrameMain](https://www.electronjs.org/docs/latest/api/web-frame-main)
 3. O main valida o payload em tempo de execução por operação, incluindo campos, tipos, limites e valores permitidos. Confere também se a aba ou o download pertence ao contexto autorizado e se a operação é válida para seu estado atual. A tipagem do TypeScript documenta o contrato e a validação no main aplica a política.
-4. O módulo executa o comando e devolve um resultado estruturado, com código estável em caso de erro. O gerenciador publica retratos do estado das abas com revisão crescente por janela. A interface assina as atualizações antes de solicitar o retrato inicial, aplica a maior revisão recebida e obtém um novo retrato após recarregar. Resultados assíncronos sensíveis e eventos são entregues apenas enquanto o destinatário estiver registrado e autorizado.
+4. O módulo executa o comando e devolve um resultado estruturado, com código estável em caso de erro. Resultados assíncronos sensíveis e eventos são entregues apenas enquanto o destinatário estiver registrado e autorizado.
+
+### Estado de navegação
+
+O processo main é a fonte de verdade. O `NavigationState` reúne `url` e `title` do conteúdo confirmado, `isLoading`, `canGoBack`, `canGoForward`, `failure` e `revision`. O título vem do `WebContents` atual e pode mudar em `page-title-updated`. Durante a carga, o estado conserva os metadados do último documento confirmado. Em uma falha que torna o documento indisponível, o título passa a `null`. [Eventos de WebContents](https://www.electronjs.org/docs/latest/api/web-contents#event-page-title-updated)
+
+O contrato compartilhado `ActiveNavigationSnapshot`, em `src/shared/navigation-state.ts`, inclui o `NavigationState` e três campos que identificam a seleção ativa.
+
+| Campo | Invariante |
+| --- | --- |
+| `tabId` | Identifica a aba lógica durante sua vida. O ID permanece quando a view é destruída ou substituída. |
+| `viewId` | É único para cada instância de `WebContentsView`. A recuperação apenas do processo renderer preserva o ID. O valor `null` indica que a aba ativa está sem view. |
+| `selectionVersion` | É um contador crescente por janela, atribuído pelo main. Começa em 1 e aumenta sempre que muda o par aba/view, inclusive ao retirar a view destruída da seleção. |
+| `navigation.revision` | Começa em 0 em cada nova view e cresce a cada mudança de estado dela. Só é comparável entre snapshots da mesma seleção, aba e instância de view. Um snapshot sem view usa o estado inicial com a falha aplicável. |
+
+O main aceita atualizações somente da instância ativa e invalida essa identidade no descarte. A resposta de `getNavigationState()` e o evento `navigation:state-changed` entregam o mesmo tipo de snapshot completo ao frame interno autorizado. A janela atual cria uma aba lógica e uma view externa.
+
+Na montagem, o renderer assina `window.nox.onNavigationStateChanged(listener)` antes de solicitar `window.nox.getInterfaceState()`. Ele aceita uma versão de seleção maior independentemente da revisão da view. Na mesma versão, exige as mesmas identidades e uma revisão maior de uma view ativa. Essa ordem descarta snapshots atrasados, eventos duplicados e eventos de uma view substituída. Na desmontagem, a função retornada pelo preload remove a assinatura. O texto em edição e os erros de entrada da barra permanecem locais à interface. Ao mudar de seleção, a barra preserva o rascunho e ignora respostas pendentes da seleção anterior.
+
+### Prontidão da interface interna
+
+1. Na abertura e após cada falha do renderer interno, o main cria uma geração com prazo de cinco segundos. Ele vincula essa geração ao frame principal que confirmou o documento interno esperado. Durante a espera, mantém a view externa oculta e suspende comandos e atalhos de navegação.
+2. Depois de registrar a assinatura de navegação, o React obtém a geração e o snapshot por `getInterfaceState()`. Aplica o snapshot mais recente entre a resposta e os eventos recebidos. Um efeito após o commit envia `confirmInterfaceReady()` com a geração e os valores `tabId`, `viewId`, `selectionVersion` e `revision` efetivamente renderizados.
+3. O main valida remetente, frame e payload. Aceita uma confirmação por geração, dentro do prazo e com os mesmos campos do snapshot ativo no momento da confirmação. Se a seleção ou a revisão mudar enquanto a interface espera, o React aplica o evento e confirma o novo estado após seu commit. Uma confirmação obsoleta ou duplicada recebe `STALE_INTERFACE_STATE`. A decisão de mostrar a view externa fica no main e também exige um documento externo confirmado e sem falha.
+4. Uma nova queda ou o fechamento invalida a geração e cancela o prazo. Quando o prazo expira sem confirmação válida, o main mantém a view externa oculta e exibe um aviso nativo antes de encerrar a janela. A carga do documento interno e o prazo por si só jamais liberam conteúdo.
+
+### Navegação programática atual
+
+Cada comando de navegação inclui um `NavigationCommandTarget` com `tabId`, `viewId` e `selectionVersion` do snapshot que a interface está apresentando. Depois de autorizar o `WebContents` e o frame remetente, o main resolve a seleção atual a partir da janela registrada para aquele remetente. Os três campos confirmam a seleção esperada. A revisão de navegação ordena estados dentro da mesma seleção e pode avançar sem invalidar um comando. Uma identidade divergente recebe `NAVIGATION_SUPERSEDED`. Uma janela em recuperação ou uma seleção sem view utilizável recebe `NAVIGATION_UNAVAILABLE`.
+
+O proprietário da janela mantém a seleção e controla a anexação, a visibilidade, o layout e o foco. Os atalhos consultam essa seleção no momento do evento. Um evento da página externa só é aceito quando veio da instância ainda selecionada. Durante a recuperação da interface interna, a janela só libera conteúdo e comandos após validar a confirmação de prontidão.
+
+`window.nox.navigate(url, target)` encaminha a solicitação ao `NavigationManager` da view resolvida. O gerenciador valida o endereço com a API `URL` e encaminha a carga a `loadExternalUrl`, que reaplica as políticas do `WebContents`. A resposta de sucesso contém a URL confirmada, inclusive depois de um redirecionamento permitido. [API WebContents](https://www.electronjs.org/docs/latest/api/web-contents#contentsloadurlurl-options)
+
+Uma troca ou retirada da seleção, ou o começo da recuperação da interface, invalida os comandos pendentes. O main encerra a espera pelo resultado obsoleto e jamais reaplica o comando na seleção seguinte. Uma operação já iniciada no Chromium pode produzir efeitos na instância de origem até o descarte dela. O main também revalida o remetente antes de devolver o resultado.
+
+Quando duas solicitações válidas concorrem na mesma view, a mais recente substitui a anterior. A chamada anterior recebe `NAVIGATION_SUPERSEDED`. Entradas inválidas deixam a navegação em andamento intacta. Falhas da engine são devolvidas como `NAVIGATION_FAILED`. A apresentação da falha usa os eventos do frame principal e o retrato revisionado.
+
+### Barra de endereço
+
+A interface ocupa uma faixa nativa superior de 112 pixels lógicos. Ao pressionar Enter, a barra envia o texto por `submitAddress(input, target)`. O processo main interpreta a entrada e usa o `NavigationManager` da view ativa para carregar URLs e resultados de pesquisa. A view de navegação ocupa a área restante e acompanha o redimensionamento.
+
+Endereços HTTP e HTTPS explícitos preservam o protocolo. Domínios e IPs sem protocolo usam HTTPS, com HTTP como padrão para `localhost` e endereços de loopback. Um endereço reconhecível e malformado é rejeitado. Termos de pesquisa são codificados no parâmetro `q` de `https://duckduckgo.com/`, e uma entrada vazia devolve uma confirmação sem novo destino. O provedor recebe a consulta confirmada. [Parâmetros de pesquisa do DuckDuckGo](https://duckduckgo.com/duckduckgo-help-pages/settings/params)
+
+O main registra a URL confirmada no frame principal em `did-navigate` e `did-navigate-in-page`. Escape restaura a URL confirmada mais recente. Ctrl+L é interceptado pelo main nos dois `WebContents`, que transfere o foco para a interface interna e solicita a seleção do campo. [Eventos de WebContents](https://www.electronjs.org/docs/latest/api/web-contents#navigation-events)
+
+### Voltar e avançar
+
+O `NavigationManager` consulta `webContents.navigationHistory` da view resolvida. Os botões usam os canais dedicados `goBack(target)` e `goForward(target)`, e o main intercepta Alt+← e Alt+→ tanto na interface quanto na página externa. Cada operação consulta a disponibilidade no momento da chamada. A resposta indica se a travessia foi solicitada ao Electron. Uma direção indisponível devolve `false` sem efeito. [API NavigationHistory](https://www.electronjs.org/docs/latest/api/navigation-history)
+
+Uma entrada criada na própria página pode habilitar um botão mesmo quando a URL permanece igual. Uma página de erro registrada pelo Chromium também atualiza o retrato. Uma travessia aceita substitui a solicitação de carregamento pendente. A view e sua sessão são preservadas.
+
+### Controle do carregamento
+
+O main consulta `webContents.isLoading()` em `did-start-loading` e `did-stop-loading` e publica o estado no mesmo retrato revisionado da URL e do histórico. A interface alterna o botão entre recarregar e interromper e exibe um indicador indeterminado enquanto o Electron reporta carga. Os listeners de carregamento pertencem à view externa e são removidos no descarte. [Eventos de WebContents](https://www.electronjs.org/docs/latest/api/web-contents#event-did-start-loading)
+
+Os canais dedicados acionam `reload()`, `reloadIgnoringCache()` e `stop()` no `WebContents` existente. Ctrl+R e F5 recarregam normalmente. Ctrl+Shift+R e Ctrl+F5 ignoram o cache para aquela carga e preservam os dados da sessão. O main trata os atalhos nas duas views. A interrupção voluntária responde com `NAVIGATION_CANCELLED` para uma navegação programática pendente. A interface restaura o endereço confirmado e mantém disponível o documento que já foi confirmado. [Métodos de WebContents](https://www.electronjs.org/docs/latest/api/web-contents#contentsreload)
+
+### Falhas de navegação
+
+O main acompanha o destino do frame principal desde o início da tentativa, incluindo redirecionamentos permitidos. Ele classifica os códigos de erro do Chromium e publica somente a categoria e o endereço web validado. O painel ignora cancelamentos, falhas de subframes e eventos cujo endereço ou frame já não corresponde à tentativa atual. A interface interna ocupa a janela enquanto o conteúdo externo está oculto e volta à faixa superior quando outro documento permitido é confirmado. [Eventos de WebContents](https://www.electronjs.org/docs/latest/api/web-contents#event-did-fail-load) · [Códigos de rede do Chromium](https://chromium.googlesource.com/chromium/src/+/main/net/base/net_error_list.h)
+
+Com uma view ativa, `retry(target)` revalida o destino registrado no main antes de tentar carregá-lo. Se a falha ocorreu antes da confirmação de um documento, a opção de voltar pode revelar a página que ainda estava aberta. Quando uma página de erro foi registrada no Chromium, voltar usa o histórico nativo. Após a queda do renderer externo, a nova tentativa deixa o Electron iniciar outro processo para o mesmo `WebContents`, com a sessão e o histórico preservados. [Recuperação de renderer no Electron](https://www.electronjs.org/docs/latest/api/web-contents#contentsforcefullycrashrenderer)
+
+Se o `WebContents` for destruído por contenção ou por outra causa inesperada, a janela invalida a seleção, desanexa a view e publica a causa sem endereço de nova tentativa. A substituição mantém o `tabId` e a sessão normal, recebe outro `viewId` e começa com estado e histórico de navegação vazios. A interface interna ocupa a área de conteúdo e aceita um novo endereço pela omnibox. A recuperação não faz requisições automáticas à página anterior, inclusive quando ela forneceu o destino proibido.
+
+Cada janela tem até duas tentativas automáticas de recriação durante sua vida. Se a janela ficar sem view, a ação **Restaurar navegação** usa `retry(target)` com `viewId: null` e a versão da seleção retirada. O main confere a seleção e cria uma view vazia sob as mesmas políticas. Esse pedido não aceita URL. O fechamento voluntário cancela a recuperação pendente e libera os recursos sem recriar conteúdo.
 
 ## Ciclo de vida das abas
 
@@ -66,6 +132,12 @@ O renderer sinaliza mudanças de layout por um contrato restrito. O main valida 
 4. **Fechar.** O gerenciador coordena a decisão de fechamento e respeita a confirmação de saída da página quando aplicável. Se o fechamento for cancelado, conserva a aba e seus listeners. Quando confirmado, encerra o `WebContents`, remove a view, libera listeners e referências, ajusta a seleção e publica o estado. Se a janela continuar aberta após o fechamento da última aba, exibe uma nova aba na página inicial. A limpeza é idempotente e cobre tanto abas anexadas quanto desanexadas. A janela encerra também o `WebContents` da interface, pois o fechamento de `BaseWindow` não destrói automaticamente os `WebContents` das views filhas. [Gerenciamento de recursos em BaseWindow](https://www.electronjs.org/docs/latest/api/base-window#resource-management) · [Fechamento de WebContents](https://www.electronjs.org/docs/latest/api/web-contents)
 
 Cada evento assíncrono é associado à instância atual da view. Eventos de uma view encerrada ou substituída são descartados. Restauração de sessão, carregamento sob demanda e descarte de abas permanecem para versões posteriores. Nelas, o ID lógico da aba poderá sobreviver à destruição da view. Ao voltar à aba, o main a recriará sob a mesma política e sessão, quando ainda válida, e carregará o destino registrado.
+
+### Fechamento da janela e descarte forçado
+
+- **Fechamento voluntário.** O main adia o fechamento da `BaseWindow` e pede ao `WebContents` externo para fechar com `waitForBeforeUnload: true`. Enquanto há uma tentativa pendente, pedidos repetidos compartilham o mesmo fluxo. Se o Chromium permitir a saída, o evento `destroyed` confirma o fechamento da página. Só então o main libera os recursos da view e conclui o fechamento da janela. [Fechamento de WebContents no Electron](https://www.electronjs.org/docs/latest/api/web-contents#contentscloseopts)
+- **Confirmação de saída.** Quando `will-prevent-unload` informa um veto da página, o main deixa o Chromium cancelar aquela tentativa e abre um diálogo nativo com texto do Nox e **Continuar na página** como padrão. Se o usuário confirmar, o main pede o fechamento novamente e autoriza a saída apenas do documento consultado. Cancelar mantém o `WebContents`, a seleção, o estado de navegação e os listeners da view. Uma mudança de documento, queda do renderer ou descarte invalida a autorização pendente. [Evento `will-prevent-unload`](https://www.electronjs.org/docs/latest/api/web-contents#event-will-prevent-unload)
+- **Descarte forçado.** A política de segurança e falhas irrecuperáveis do aplicativo podem encerrar o `WebContents` com `waitForBeforeUnload: false`. O descarte invalida a confirmação pendente, libera referências e não aguarda a decisão da página ou do usuário. A janela ainda pode recriar uma view protegida após contenção, conforme a política de recuperação vigente.
 
 ## Fronteiras de segurança
 
@@ -91,8 +163,9 @@ A partição privada limita a persistência local dos dados gerenciados pelo Chr
 ## Tratamento de erros
 
 - **IPC.** Distinguir entrada inválida, acesso negado, recurso ausente e falha operacional. Devolver mensagens seguras para exibição, sem repassar pilhas de execução, caminhos internos ou detalhes de permissões.
-- **Navegação e processos.** Tratar falhas de carregamento e encerramentos inesperados com os eventos de `WebContents`. Abortar uma navegação substituída por outra é parte do fluxo normal. Em uma falha real, preservar a aba e sinalizar uma ação de nova tentativa. Se o `WebContents` da aba se tornar inutilizável, tentar novamente recria a view. Se a interface falhar, a recuperação mantém as páginas externas ocultas até restabelecer o layout e a inscrição no estado do main. [Eventos de WebContents](https://www.electronjs.org/docs/latest/api/web-contents)
+- **Navegação e processos.** Tratar falhas de carregamento e encerramentos inesperados com os eventos de `WebContents`. Abortar uma navegação substituída por outra é parte do fluxo normal. Em uma falha real, preservar a aba e sinalizar uma ação de nova tentativa. Na janela atual, a nova tentativa pode recuperar um processo renderer encerrado enquanto o `WebContents` continua ativo. Se a interface falhar, a recuperação mantém as páginas externas ocultas até restabelecer o layout e a inscrição no estado do main. [Eventos de WebContents](https://www.electronjs.org/docs/latest/api/web-contents)
 - **Persistência e downloads.** Manter o último estado confirmado quando uma gravação falhar e informar a falha à interface. Distinguir transferências concluídas, canceladas e interrompidas. Usar diagnósticos locais mínimos, sem telemetria própria, credenciais, conteúdo de páginas ou histórico privado em logs.
+- **Diagnósticos.** `main/diagnostics.ts` concentra os registros próprios e permite apenas mensagens fixas e metadados autorizados. Avisos nativos da engine têm um caminho de saída independente. [Logs e diagnósticos](SECURITY.md#logs-e-diagnósticos)
 
 ## Limitações do Electron
 
