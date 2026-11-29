@@ -246,3 +246,44 @@ test('a contenção descarta a view e cancela a confirmação pendente', async (
     })
   expect(await application.evaluate(({ BaseWindow }) => BaseWindow.getAllWindows().length)).toBe(1)
 })
+
+test('destruir a janela encerra a view gerenciada e aborta a confirmação de saída pendente', async ({
+  application,
+  homePage
+}) => {
+  await editExternalPage(application, homePage)
+  const confirmation = await observeExitDialogs(application)
+  const closing = await application.evaluateHandle(({ app, BaseWindow, WebContentsView }) => {
+    app.once('will-quit', (event) => event.preventDefault())
+    const [window] = BaseWindow.getAllWindows()
+    const contents = window.contentView.children.flatMap((view) =>
+      view instanceof WebContentsView ? [view.webContents] : []
+    )
+    const destroyed = contents.map(
+      (view) => new Promise<void>((resolve) => view.once('destroyed', resolve))
+    )
+    const closed = new Promise<void>((resolve) => window.once('closed', resolve))
+    window.close()
+    return { window, contents, destroyed, closed }
+  })
+
+  try {
+    await expect.poll(() => confirmation.evaluate(({ prompts }) => prompts.length)).toBe(1)
+    const result = await closing.evaluate(async ({ window, contents, destroyed, closed }) => {
+      window.destroy()
+      await Promise.all([closed, ...destroyed])
+      return {
+        window: window.isDestroyed(),
+        contents: contents.map((view) => view.isDestroyed()),
+        listeners: contents[1].listenerCount('will-prevent-unload')
+      }
+    })
+    expect(result).toEqual({ window: true, contents: [true, true], listeners: 0 })
+    expect(await confirmation.evaluate(({ prompts }) => prompts[0].options.signal?.aborted)).toBe(
+      true
+    )
+  } finally {
+    await closing.dispose()
+    await confirmation.dispose()
+  }
+})

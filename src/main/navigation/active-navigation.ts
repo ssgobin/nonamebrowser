@@ -82,6 +82,13 @@ export class ActiveNavigation<View extends NavigationView> {
     return this.#changeSelection(tabId, null, { ...initialNavigationState, failure })
   }
 
+  dispose(): void {
+    this.#interfaceReady = false
+    this.#view = null
+    this.#snapshot = null
+    this.#invalidateCommands()
+  }
+
   async run<Result>(
     expected: NavigationCommandTarget,
     // eslint-disable-next-line no-unused-vars -- Assinatura do comando de navegação.

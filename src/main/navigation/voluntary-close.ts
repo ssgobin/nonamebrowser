@@ -1,7 +1,7 @@
 import type { Event, WebContents } from 'electron'
 
 // eslint-disable-next-line no-unused-vars -- Assinatura do diálogo confiável da janela.
-type ConfirmPageExit = (signal: AbortSignal) => Promise<boolean>
+export type ConfirmPageExit = (signal: AbortSignal) => Promise<boolean>
 
 export function createVoluntaryClose(contents: WebContents, isAvailable: () => boolean) {
   let pending:

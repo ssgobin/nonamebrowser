@@ -47,13 +47,15 @@ Os dois primeiros dígitos do identificador indicam a fase. As fases agrupam ár
 
 | ID | Nome | Objetivo | Dependências | Critério de conclusão | Status |
 | --- | --- | --- | --- | --- | --- |
-| `04-01` | Registro de abas | Manter no main os IDs, a ordem, a sessão e o estado das abas por janela. | `03-05` | Cada janela começa com uma aba lógica. Criar uma aba gera ID único e associa a ela os eventos do `WebContents` correto. | Pendente |
+| `04-01` | Registro de abas | Manter no main os IDs, a ordem, a sessão e o estado das abas por janela. | `03-05` | Cada janela começa com uma aba lógica. Criar uma aba gera ID único e associa a ela os eventos do `WebContents` correto. | Concluído na Tarefa 23 |
 | `04-02` | Seleção de abas | Alternar a view ativa e preservar as páginas de segundo plano. | `04-01` | Alternar entre duas abas muda o conteúdo visível e mantém o estado da página em segundo plano. | Pendente |
 | `04-03` | Fechamento de abas | Encerrar `WebContents` e liberar views e listeners ao fechar uma aba ou janela. | `04-02` | Fechar uma aba seleciona a próxima opção válida. Cancelar a saída conserva a aba, e encerrar a janela libera views anexadas, desanexadas e interna. | Pendente |
 | `04-04` | Estado das abas no renderer | Publicar pelo IPC o estado confirmado das abas com revisão crescente por janela. | `02-05`, `03-04`, `04-03` | A interface recupera o estado ao recarregar e ignora revisões antigas. Comandos e respostas respeitam a janela e a sessão autorizadas. | Pendente |
 | `04-05` | Recuperação de views | Recuperar o estado após falha de um `WebContents`. | `03-04`, `04-04` | Uma falha externa preserva a aba e permite recriá-la. Se a interface falhar, o conteúdo externo fica oculto até a recuperação do estado e do layout. | Parcial |
 
-A tarefa `07.2` antecipou a recuperação do renderer interno com um limite de tentativas e encerramento após aviso nativo. A tarefa 20 acrescentou a recuperação sob demanda do processo de conteúdo externo. A tarefa `22.4` acrescentou a substituição controlada da view externa destruída, com retorno à página inicial interna. A integração desses fluxos com o ciclo de vida de múltiplas abas permanece em `04-05`.
+A Tarefa 23 migrou o fluxo de aba única para o `TabManager`. O registro, a seleção interna, a substituição de views e o descarte são gerenciados no main. A janela compõe a view selecionada e o IPC existente continua restrito à seleção ativa. A criação de novas abas pelo usuário é a Tarefa 24.
+
+A tarefa `07.2` antecipou a recuperação do renderer interno com um limite de tentativas e encerramento após aviso nativo. A tarefa 20 acrescentou a recuperação sob demanda do processo de conteúdo externo. A tarefa `22.4` acrescentou a substituição controlada da view externa destruída, com retorno à página inicial interna. A recuperação da view da aba atual agora passa pelo `TabManager`. A validação durante a troca real entre abas permanece em `04-05`.
 
 A matriz da tarefa `22.8` acrescenta os seguintes testes de conclusão obrigatórios, todos pendentes até a entrega do fluxo correspondente. [Matriz de segurança](SECURITY.md#matriz-de-segurança)
 

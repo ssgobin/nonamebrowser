@@ -12,23 +12,22 @@ import {
 } from 'electron'
 import type { InterfaceReadyConfirmation, InterfaceState } from '../../shared/interface-readiness'
 import { matchesInternalDocument } from '../../shared/internal-ui'
-import { ipcChannels, ipcFailure, type IpcResponse } from '../../shared/ipc'
-import type { BrowsingRecoveryTarget, TabId } from '../../shared/navigation-state'
+import type { ActiveNavigationSnapshot } from '../../shared/navigation-state'
 import { logDiagnostic } from '../diagnostics'
 import type { AuthorizeInternalRenderer } from '../ipc'
-import { ActiveNavigation } from '../navigation/active-navigation'
-import { createBrowsingView, type BrowsingViewUpdate } from '../navigation/browsing-view'
+import { createBrowsingView } from '../navigation/browsing-view'
 import type { SessionManager } from '../sessions/session-manager'
+import { TabManager } from '../tabs/tab-manager'
 import { prepareInternalUi } from './internal-ui'
 import { routeNavigationShortcut } from './navigation-shortcuts'
 
 const maxRecoveryAttempts = 2
-const maxBrowsingRecoveryAttempts = 2
 const recoveryDelayMs = 250
 const interfaceReadyTimeoutMs = 5_000
 const internalUiHeight = 112
 
 type InterfaceLoad = { generation: string; deadline: number; frame?: WebFrameMain }
+type BrowsingView = ReturnType<typeof createBrowsingView>
 
 export async function openMainWindow(
   sessions: SessionManager,
@@ -63,24 +62,26 @@ export async function openMainWindow(
   })
 
   const contents = view.webContents
-  const tabId: TabId = `tab:${randomUUID()}`
-  const activeNavigation = new ActiveNavigation<ReturnType<typeof createBrowsingView>>()
+  const tabs = new TabManager({
+    canRecover,
+    createView: createBrowsingView,
+    present: presentBrowsingView,
+    publish: publishNavigation
+  })
+  const activeNavigation = tabs.navigation
   let detachBrowsingView: (() => void) | undefined
   let stopping = false
   let rendererFailures = 0
   let recoveryTimer: ReturnType<typeof setTimeout> | undefined
   let readinessTimeout: ReturnType<typeof setTimeout> | undefined
   let interfaceLoad: InterfaceLoad | undefined
-  let browsingRecoveryTimer: ReturnType<typeof setTimeout> | undefined
-  let browsingRecoveryAttempts = 0
   let recoveryDialog: AbortController | undefined
   let windowClosePending = false
 
   function stopRecovery(): void {
     stopping = true
     clearTimeout(recoveryTimer)
-    cancelBrowsingRecovery()
-    activeNavigation.view?.cancelClose()
+    tabs.stop()
     invalidateInterfaceLoad()
     updateComposition()
   }
@@ -105,8 +106,7 @@ export async function openMainWindow(
 
   function onWindowClose(event: Event): void {
     if (stopping) return
-    const browsing = activeNavigation.view
-    if (!browsing) {
+    if (!activeNavigation.view) {
       stopRecovery()
       return
     }
@@ -114,7 +114,7 @@ export async function openMainWindow(
     event.preventDefault()
     if (windowClosePending) return
     windowClosePending = true
-    void browsing.requestClose(confirmPageExit).then((closed) => {
+    void tabs.requestActiveClose(confirmPageExit).then((closed) => {
       windowClosePending = false
       if (!closed || window.isDestroyed()) return
 
@@ -269,7 +269,7 @@ export async function openMainWindow(
     if (!canRecover()) return
     stopRecovery()
     logDiagnostic('preloadFailed')
-    activeNavigation.view?.forceDispose()
+    tabs.dispose()
     app.exit(1)
   }
 
@@ -290,100 +290,25 @@ export async function openMainWindow(
     getNavigationState: () => activeNavigation.snapshot,
     getInterfaceState,
     confirmInterfaceReady,
-    recoverBrowsingView,
+    recoverBrowsingView: (target) => tabs.recover(target),
     run: (expected, operation) => activeNavigation.run(expected, operation)
   })
 
-  function onBrowsingUpdate(update: BrowsingViewUpdate): void {
-    if (stopping) return
-
-    if (update.kind === 'destroyed') {
-      const retired = activeNavigation.retire(
-        tabId,
-        update.viewId,
-        update.cause === 'voluntary'
-          ? null
-          : {
-              kind: update.cause === 'containment' ? 'contained' : 'unavailable',
-              url: null
-            }
-      )
-      if (!retired) return
-
-      detachBrowsingView?.()
-      if (update.cause === 'voluntary') return
-      updateComposition()
-      internalIpc.navigationStateChanged(retired)
-      scheduleBrowsingRecovery({ tabId, viewId: null, selectionVersion: retired.selectionVersion })
-      return
-    }
-
-    const previous = activeNavigation.snapshot?.navigation
-    const snapshot = activeNavigation.update(tabId, update.viewId, update.navigation)
-    if (!snapshot) return
-
+  function publishNavigation(
+    snapshot: ActiveNavigationSnapshot,
+    previous: ActiveNavigationSnapshot | null
+  ): void {
     if (
-      Boolean(previous?.failure) !== Boolean(snapshot.navigation.failure) ||
-      Boolean(previous?.url) !== Boolean(snapshot.navigation.url)
+      previous?.viewId !== snapshot.viewId ||
+      Boolean(previous?.navigation.failure) !== Boolean(snapshot.navigation.failure) ||
+      Boolean(previous?.navigation.url) !== Boolean(snapshot.navigation.url)
     ) {
       updateComposition()
     }
     internalIpc.navigationStateChanged(snapshot)
   }
 
-  function matchesRetiredSelection(target: BrowsingRecoveryTarget): boolean {
-    const snapshot = activeNavigation.snapshot
-    return (
-      snapshot?.viewId === null &&
-      snapshot.tabId === target.tabId &&
-      snapshot.selectionVersion === target.selectionVersion
-    )
-  }
-
-  function cancelBrowsingRecovery(): void {
-    clearTimeout(browsingRecoveryTimer)
-    browsingRecoveryTimer = undefined
-  }
-
-  function tryRecoverBrowsingView(): boolean {
-    try {
-      createAndAttachBrowsingView()
-      return true
-    } catch {
-      logDiagnostic('browsingRecoveryFailed')
-      return false
-    }
-  }
-
-  function scheduleBrowsingRecovery(target: BrowsingRecoveryTarget): void {
-    if (!canRecover() || browsingRecoveryAttempts >= maxBrowsingRecoveryAttempts) return
-
-    browsingRecoveryTimer = setTimeout(() => {
-      browsingRecoveryTimer = undefined
-      if (!canRecover() || !matchesRetiredSelection(target)) return
-
-      browsingRecoveryAttempts += 1
-      if (!tryRecoverBrowsingView()) scheduleBrowsingRecovery(target)
-    }, recoveryDelayMs)
-  }
-
-  function recoverBrowsingView(
-    target: BrowsingRecoveryTarget
-  ): IpcResponse<typeof ipcChannels.retry> {
-    if (!canRecover() || !activeNavigation.interfaceReady)
-      return ipcFailure('NAVIGATION_UNAVAILABLE')
-    if (!matchesRetiredSelection(target)) return ipcFailure('NAVIGATION_SUPERSEDED')
-    if (!tryRecoverBrowsingView()) return ipcFailure('NAVIGATION_UNAVAILABLE')
-
-    cancelBrowsingRecovery()
-    return { ok: true, value: true }
-  }
-
-  function handleNavigationShortcut(
-    event: Event,
-    input: Input,
-    source?: ReturnType<typeof createBrowsingView>
-  ): void {
+  function handleNavigationShortcut(event: Event, input: Input, source?: BrowsingView): void {
     if (!activeNavigation.interfaceReady || contents.isCrashed()) return
     routeNavigationShortcut(
       event,
@@ -398,15 +323,15 @@ export async function openMainWindow(
 
   contents.on('before-input-event', handleNavigationShortcut)
 
-  function createAndAttachBrowsingView(): ReturnType<typeof createBrowsingView> {
-    const next = createBrowsingView(sessions.getNormalSession(), onBrowsingUpdate)
-    try {
-      next.view.setVisible(false)
-      window.contentView.addChildView(next.view)
-    } catch (error) {
-      next.forceDispose()
-      throw error
+  function presentBrowsingView(next: BrowsingView | null): void {
+    if (!next) {
+      detachBrowsingView?.()
+      return
     }
+
+    next.view.setVisible(false)
+    window.contentView.addChildView(next.view)
+    detachBrowsingView?.()
     const onInput = (event: Event, input: Input) => handleNavigationShortcut(event, input, next)
     next.contents.on('before-input-event', onInput)
     detachBrowsingView = () => {
@@ -417,10 +342,6 @@ export async function openMainWindow(
         window.contentView.removeChildView(next.view)
       }
     }
-    const snapshot = activeNavigation.select(tabId, next, next.getNavigationState())
-    updateComposition()
-    internalIpc.navigationStateChanged(snapshot)
-    return next
   }
 
   function updateComposition(): void {
@@ -446,8 +367,7 @@ export async function openMainWindow(
     internalIpc.revoke()
     stopRecovery()
     recoveryDialog?.abort()
-    detachBrowsingView?.()
-    activeNavigation.view?.forceDispose()
+    tabs.dispose()
     contents.off('before-input-event', handleNavigationShortcut)
     contents.off('render-process-gone', recoverRenderer)
     contents.off('did-frame-navigate', bindInterfaceFrame)
@@ -458,7 +378,8 @@ export async function openMainWindow(
     if (!contents.isDestroyed()) contents.close({ waitForBeforeUnload: false })
   })
 
-  const browsing = createAndAttachBrowsingView()
+  tabs.register(sessions.getNormalSession())
+  const browsing = activeNavigation.view
   await loadInternalUi()
-  if (activeNavigation.view === browsing && !stopping) void browsing.loadHomePage()
+  if (browsing && activeNavigation.view === browsing && !stopping) void browsing.loadHomePage()
 }

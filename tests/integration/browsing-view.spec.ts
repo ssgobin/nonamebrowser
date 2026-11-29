@@ -1,7 +1,7 @@
 import { expect } from '@playwright/test'
 import type { ElectronApplication } from '@playwright/test'
 import { test } from './electron.fixture'
-import { navigatePage } from './navigation-command'
+import { navigatePage, readNavigationSnapshot } from './navigation-command'
 
 async function readLayout(application: ElectronApplication) {
   return application.evaluate(({ BaseWindow, WebContentsView }) => {
@@ -61,6 +61,14 @@ test('exibe a página inicial na view externa com as políticas aplicadas', asyn
     viewPreloads: 0,
     page: { heading: 'Página inicial de teste', exposed: [], popupBlocked: true }
   })
+  await expect
+    .poll(() => readNavigationSnapshot(interfacePage))
+    .toMatchObject({
+      tabId: expect.stringMatching(/^tab:/),
+      viewId: expect.stringMatching(/^view:/),
+      selectionVersion: 1,
+      navigation: { url: homePage, title: 'Página inicial de teste', isLoading: false }
+    })
 })
 
 test('mantém a interface no topo e redimensiona a view de navegação', async ({
