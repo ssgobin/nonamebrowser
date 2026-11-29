@@ -56,6 +56,8 @@ npm run test:integration
 
 O comando prepara o Electron local, compila o projeto em `out/` e executa o Playwright com o binário do Electron. A primeira execução pode baixar o binário oficial do Electron. A suíte dispensa os navegadores adicionais do Playwright.
 
+A fixture TLS requer OpenSSL 3.4 ou superior e usa uma CA exclusiva para validar a cadeia em loopback. A suíte mantém o armazenamento de certificados do Windows intacto. [Matriz de segurança e fixture TLS](docs/SECURITY.md#matriz-de-segurança)
+
 Os cenários ficam em `tests/integration/`, em arquivos `*.spec.ts`. Importe `test` de `electron.fixture.ts` para abrir uma instância por cenário, com dados de usuário e de sessão em um diretório temporário. O inicializador dos testes redireciona a URL inicial para uma fixture em loopback antes da requisição de rede. O encerramento de cada cenário aguarda os processos da instância e remove o perfil temporário.
 
 A suíte verifica a janela e a interface React, as proteções efetivas do renderer, a CSP, os bloqueios de navegação e de pop-ups, a recuperação após uma falha real e o encerramento normal. O suporte do Playwright ao Electron é experimental. A execução cobre o aplicativo compilado em `out/`. A validação do instalador e do aviso nativo após esgotar as tentativas de recuperação fica fora desta suíte.

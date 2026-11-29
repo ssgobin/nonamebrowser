@@ -20,6 +20,14 @@ import { createVoluntaryClose } from './voluntary-close'
 
 const homePageUrl = 'https://example.com/'
 
+type LoadAttempt = { url: string; committed: boolean }
+type ProgrammaticLoad = {
+  requestedUrl: string
+  attempt: LoadAttempt | null
+  previousFailure: { code: number; processId: number; frameId: number } | null
+  finished: boolean
+}
+
 export type BrowsingViewUpdate = Readonly<{ viewId: NavigationViewId }> &
   (
     | Readonly<{ kind: 'navigation'; navigation: NavigationState }>
@@ -34,12 +42,13 @@ export function createBrowsingView(
   const view = new WebContentsView({ webPreferences: externalWebPreferences(session) })
   const viewId: NavigationViewId = `view:${randomUUID()}`
   const contents = view.webContents
-  const voluntaryClose = createVoluntaryClose(contents)
   let pageReady = false
   let closing = false
-  let attempt: { url: string; committed: boolean } | null = null
+  let attempt: LoadAttempt | null = null
+  let programmaticLoad: ProgrammaticLoad | null = null
   let canReturnToPage = false
   let state = initialNavigationState
+  const voluntaryClose = createVoluntaryClose(contents, isAvailable)
 
   function isAvailable(): boolean {
     return !closing && !contents.isDestroyed() && !wasContainedByNavigationPolicy(contents)
@@ -105,15 +114,40 @@ export function createBrowsingView(
     history: contents.navigationHistory,
     isAvailable,
     currentUrl: () => contents.getURL(),
-    load(url) {
+    async load(url) {
       trackDestination(url)
-      return loadExternalUrl(contents, url)
+      const load: ProgrammaticLoad = {
+        requestedUrl: url,
+        attempt: null,
+        previousFailure: null,
+        finished: false
+      }
+      programmaticLoad = load
+      try {
+        await loadExternalUrl(contents, url)
+      } catch (error) {
+        // Electron pode aplicar a falha do documento anterior à promessa da nova carga.
+        if (
+          programmaticLoad === load &&
+          load.finished &&
+          !state.failure &&
+          error instanceof Error &&
+          'errno' in error &&
+          load.previousFailure?.code === error.errno
+        ) {
+          return
+        }
+        throw error
+      } finally {
+        if (programmaticLoad === load) programmaticLoad = null
+      }
     },
     isLoading: () => contents.isLoading(),
     reload: () => contents.reload(),
     reloadIgnoringCache: () => contents.reloadIgnoringCache(),
     stop() {
       attempt = null
+      programmaticLoad = null
       contents.stop()
     }
   })
@@ -121,7 +155,9 @@ export function createBrowsingView(
   function release(): void {
     if (closing) return
     closing = true
+    voluntaryClose.cancel()
     attempt = null
+    programmaticLoad = null
     canReturnToPage = false
     navigation.dispose()
     contents.off('did-start-loading', publishLoading)
@@ -135,6 +171,7 @@ export function createBrowsingView(
     contents.off('did-navigate-in-page', onInPageNavigation)
     contents.off('did-fail-provisional-load', onProvisionalFailure)
     contents.off('did-fail-load', onLoadFailure)
+    contents.off('did-frame-finish-load', onFrameFinishLoad)
     contents.off('render-process-gone', onRendererGone)
     contents.off('destroyed', onDestroyed)
   }
@@ -180,14 +217,29 @@ export function createBrowsingView(
     isSameDocument,
     url
   }: Event<Electron.WebContentsDidStartNavigationEventParams>): void {
-    if (isMainFrame && !isSameDocument) trackDestination(url)
+    if (!isMainFrame || isSameDocument || !isAvailable()) return
+
+    trackDestination(url)
+    if (
+      programmaticLoad &&
+      !programmaticLoad.attempt &&
+      attempt?.url === programmaticLoad.requestedUrl
+    ) {
+      programmaticLoad.attempt = attempt
+    } else {
+      programmaticLoad = null
+    }
   }
 
   function onRedirectNavigation({
     isMainFrame,
     url
   }: Event<Electron.WebContentsDidRedirectNavigationEventParams>): void {
-    if (isMainFrame && attempt) trackDestination(url)
+    if (!isMainFrame || !attempt || !isAvailable()) return
+
+    const destination = parseExternalNavigationUrl(url)
+    if (destination) attempt.url = destination.href
+    else attempt = null
   }
 
   function onBlockedRedirect({
@@ -205,7 +257,8 @@ export function createBrowsingView(
     const committed = parseExternalNavigationUrl(url)
     if (!committed || !isAvailable()) return
 
-    attempt = { url: committed.href, committed: true }
+    if (attempt?.url === committed.href) attempt.committed = true
+    else attempt = { url: committed.href, committed: true }
     showPage(committed.href, contents.getTitle() || null)
   }
 
@@ -256,13 +309,52 @@ export function createBrowsingView(
   ): void {
     if (!isMainFrame || !attempt || !isAvailable()) return
 
-    // A teardown of the old document must not fail a new provisional load of the same URL.
-    const frame = contents.mainFrame
-    if (attempt.committed && processId === frame.processId && frameId === frame.routingId) {
-      reportLoadFailure(errorCode, url)
-    } else if (processId === undefined) {
+    if (processId === undefined) {
       // Electron may reject an invalid request before a frame begins loading.
       reportLoadFailure(errorCode, url)
+      return
+    }
+
+    const frame = contents.mainFrame
+    if (processId !== frame.processId || frameId !== frame.routingId) return
+
+    if (attempt.committed) {
+      reportLoadFailure(errorCode, url)
+    } else if (
+      programmaticLoad?.attempt === attempt &&
+      pageReady &&
+      parseExternalNavigationUrl(url)?.href === state.url
+    ) {
+      // Enquanto a nova tentativa é provisória, o frame principal ativo ainda é o anterior.
+      programmaticLoad.previousFailure ??= { code: errorCode, processId, frameId }
+    }
+  }
+
+  function onFrameFinishLoad(
+    _event: Event,
+    isMainFrame: boolean,
+    processId: number,
+    frameId: number
+  ): void {
+    const load = programmaticLoad
+    const previous = load?.previousFailure
+    if (
+      !isMainFrame ||
+      !previous ||
+      !attempt?.committed ||
+      load.attempt !== attempt ||
+      !isAvailable()
+    ) {
+      return
+    }
+
+    const frame = contents.mainFrame
+    if (
+      processId === frame.processId &&
+      frameId === frame.routingId &&
+      (processId !== previous.processId || frameId !== previous.frameId)
+    ) {
+      load.finished = true
     }
   }
 
@@ -272,6 +364,7 @@ export function createBrowsingView(
     voluntaryClose.cancel()
     const url = attempt?.url ?? state.url
     attempt = null
+    programmaticLoad = null
     reportFailure({ kind: 'crash', url })
     logBrowsingRendererGone(session, { reason, exitCode })
   }
@@ -303,6 +396,7 @@ export function createBrowsingView(
   contents.on('did-navigate-in-page', onInPageNavigation)
   contents.on('did-fail-provisional-load', onProvisionalFailure)
   contents.on('did-fail-load', onLoadFailure)
+  contents.on('did-frame-finish-load', onFrameFinishLoad)
   contents.on('render-process-gone', onRendererGone)
   contents.once('destroyed', onDestroyed)
 

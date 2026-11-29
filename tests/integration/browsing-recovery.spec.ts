@@ -14,7 +14,14 @@ async function containBrowsingView(application: ElectronApplication) {
 
     const contents = browsing.webContents
     const { id, session } = contents
-    const listeners = contents.listeners('did-navigate')
+    const events = [
+      'did-navigate',
+      'did-stop-loading',
+      'did-fail-load',
+      'before-input-event',
+      'render-process-gone'
+    ]
+    const listeners = events.map((event) => ({ event, handlers: contents.listeners(event) }))
     const destroyed = new Promise<void>((resolve) => contents.once('destroyed', resolve))
     void contents.executeJavaScript("location.assign('about:blank')").catch(() => {})
     await destroyed
@@ -61,14 +68,25 @@ test('recria a view contida e volta à página interna sem repetir o destino', a
     expect(layout.visible).toBe(false)
 
     const oldInstance = await retired.evaluate(({ contents, listeners }, url) => {
-      const retained = contents
-        .listeners('did-navigate')
-        .some((handler) => listeners.includes(handler))
-      for (const listener of listeners) Reflect.apply(listener, contents, [{}, url, 200, 'OK'])
-      return { destroyed: contents.isDestroyed(), retained, replayed: listeners.length }
+      const retained = listeners
+        .filter(({ event, handlers }) =>
+          contents.listeners(event).some((handler) => handlers.includes(handler))
+        )
+        .map(({ event }) => event)
+      const late = listeners.filter(
+        ({ event }) => event === 'did-navigate' || event === 'did-stop-loading'
+      )
+      for (const { handlers } of late) {
+        for (const handler of handlers) Reflect.apply(handler, contents, [{}, url, 200, 'OK'])
+      }
+      return {
+        destroyed: contents.isDestroyed(),
+        retained,
+        replayed: late.flatMap(({ handlers }) => handlers).length
+      }
     }, localPage.url)
-    expect(oldInstance).toEqual({ destroyed: true, retained: false, replayed: expect.any(Number) })
-    expect(oldInstance.replayed).toBeGreaterThan(0)
+    expect(oldInstance).toEqual({ destroyed: true, retained: [], replayed: expect.any(Number) })
+    expect(oldInstance.replayed).toBeGreaterThan(1)
     expect(await readNavigationSnapshot(interfacePage)).toEqual(recovered)
 
     expect(await navigatePage(interfacePage, 'about:blank')).toEqual(ipcFailure('INVALID_URL'))

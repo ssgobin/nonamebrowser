@@ -1,10 +1,9 @@
 import type { Event, WebContents } from 'electron'
-import { wasContainedByNavigationPolicy } from '../security/external-content'
 
 // eslint-disable-next-line no-unused-vars -- Assinatura do diálogo confiável da janela.
 type ConfirmPageExit = (signal: AbortSignal) => Promise<boolean>
 
-export function createVoluntaryClose(contents: WebContents) {
+export function createVoluntaryClose(contents: WebContents, isAvailable: () => boolean) {
   let pending:
     | {
         result: Promise<boolean>
@@ -15,9 +14,8 @@ export function createVoluntaryClose(contents: WebContents) {
     | undefined
 
   function request(confirm: ConfirmPageExit): Promise<boolean> {
+    if (!isAvailable()) return Promise.resolve(false)
     if (pending) return pending.result
-    if (contents.isDestroyed() || wasContainedByNavigationPolicy(contents))
-      return Promise.resolve(false)
 
     const result = Promise.withResolvers<boolean>()
     const dialog = new AbortController()
@@ -28,6 +26,7 @@ export function createVoluntaryClose(contents: WebContents) {
       result: result.promise,
       allowsDestruction: () => phase !== 'confirming',
       finish(closed: boolean) {
+        if (pending !== attempt) return
         pending = undefined
         contents.off('will-prevent-unload', onPreventUnload)
         contents.off('did-start-navigation', onNavigation)
@@ -45,6 +44,7 @@ export function createVoluntaryClose(contents: WebContents) {
     }
 
     function onPreventUnload(event: Event): void {
+      if (pending !== attempt) return
       if (phase === 'approved') {
         if (approvedDocument?.()) event.preventDefault()
         else attempt.finish(false)
@@ -57,9 +57,8 @@ export function createVoluntaryClose(contents: WebContents) {
       const frame = contents.mainFrame
       const url = frame.url
       approvedDocument = () =>
-        !contents.isDestroyed() &&
+        isAvailable() &&
         !contents.isCrashed() &&
-        !wasContainedByNavigationPolicy(contents) &&
         !frame.isDestroyed() &&
         !frame.detached &&
         contents.mainFrame === frame &&

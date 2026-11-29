@@ -1,10 +1,93 @@
 import { once } from 'node:events'
-import { createServer } from 'node:http'
+import { createServer, type ServerResponse } from 'node:http'
 import { expect } from '@playwright/test'
-import type { ElectronApplication } from '@playwright/test'
+import type { ElectronApplication, Page } from '@playwright/test'
 import { ipcFailure } from '../../src/shared/ipc'
-import { internalUrl, test } from './electron.fixture'
-import { navigatePage as navigate, readNavigationTarget } from './navigation-command'
+import type { NavigationFailure } from '../../src/shared/navigation-state'
+import { internalUrl, test as electronTest } from './electron.fixture'
+import {
+  invokeNavigationControl,
+  navigatePage as navigate,
+  readNavigationSnapshot,
+  readNavigationTarget
+} from './navigation-command'
+
+type ControlledNavigation = {
+  url: string
+  // eslint-disable-next-line no-unused-vars -- Índice da requisição na fixture HTTP.
+  request(index: number): Promise<ServerResponse>
+}
+
+const test = electronTest.extend<{ sameUrl: ControlledNavigation }>({
+  // eslint-disable-next-line no-empty-pattern -- O Playwright usa desestruturação em fixtures.
+  sameUrl: async ({}, use) => {
+    const responses: ServerResponse[] = []
+    const server = createServer((request, response) => {
+      if (request.url === '/same') responses.push(response)
+      else response.writeHead(404).end()
+    })
+    const listening = once(server, 'listening')
+    server.listen(0, '127.0.0.1')
+    await listening
+
+    try {
+      const address = server.address()
+      if (!address || typeof address === 'string') throw new Error('Fixture HTTP indisponível.')
+      await use({
+        url: `http://127.0.0.1:${address.port}/same`,
+        async request(index) {
+          await expect.poll(() => responses.length).toBeGreaterThan(index)
+          return responses[index]
+        }
+      })
+    } finally {
+      const closed = once(server, 'close')
+      server.close()
+      server.closeAllConnections()
+      await closed
+    }
+  }
+})
+
+function replyWithPage(response: ServerResponse, title: string): void {
+  response
+    .writeHead(200, {
+      'Content-Type': 'text/html; charset=utf-8',
+      'Cache-Control': 'no-store',
+      Connection: 'close'
+    })
+    .end(`<title>${title}</title><h1>${title}</h1>`)
+}
+
+function startPageResponse(response: ServerResponse, title: string): void {
+  response.writeHead(200, {
+    'Content-Type': 'text/html; charset=utf-8',
+    'Cache-Control': 'no-store'
+  })
+  response.write(`<title>${title}</title>${' '.repeat(4096)}`)
+}
+
+async function beginNavigation(page: Page, url: string) {
+  const target = await readNavigationTarget(page)
+  return page.evaluateHandle(({ url, target }) => ({ result: window.nox.navigate(url, target) }), {
+    url,
+    target
+  })
+}
+
+function observeFailures(page: Page) {
+  return page.evaluateHandle(() => {
+    const failures: NavigationFailure[] = []
+    let previous: NavigationFailure | null = null
+    const unsubscribe = window.nox.onNavigationStateChanged(({ navigation: { failure } }) => {
+      if (failure && (failure.kind !== previous?.kind || failure.url !== previous.url)) {
+        failures.push(failure)
+      }
+      previous = failure
+    })
+    return { failures, unsubscribe }
+  })
+}
 
 function browsingContents(application: ElectronApplication) {
   return application.evaluateHandle(({ BaseWindow, WebContentsView }) => {
@@ -204,5 +287,180 @@ test('uma solicitação válida substitui a anterior sem publicar falha obsoleta
     server.close()
     server.closeAllConnections()
     await closed
+  }
+})
+
+const repeatedNavigations = [
+  { name: 'descarta a falha tardia do primeiro documento', stop: false, failLatest: false },
+  {
+    name: 'preserva a segunda tentativa após interromper a primeira',
+    stop: true,
+    failLatest: false
+  },
+  { name: 'preserva a falha real do segundo documento', stop: false, failLatest: true }
+]
+
+for (const { name, stop, failLatest } of repeatedNavigations) {
+  test(`navegação para a mesma URL ${name}`, async ({
+    application,
+    homePage,
+    interfacePage,
+    sameUrl
+  }) => {
+    await expect(interfacePage.getByRole('textbox')).toHaveValue(homePage)
+    const contents = await browsingContents(application)
+    const monitor = await observeFailures(interfacePage)
+    const first = await beginNavigation(interfacePage, sameUrl.url)
+    try {
+      const firstResponse = await sameUrl.request(0)
+      if (stop) {
+        expect(await invokeNavigationControl(interfacePage, 'stopLoading')).toEqual({
+          ok: true,
+          value: true
+        })
+      } else {
+        // Confirma o primeiro documento com o corpo ainda em trânsito. O Chromium pode
+        // fundir duas solicitações iguais enquanto a primeira ainda não foi confirmada.
+        startPageResponse(firstResponse, 'Primeira tentativa')
+        await expect
+          .poll(() => readNavigationSnapshot(interfacePage))
+          .toMatchObject({
+            navigation: { url: sameUrl.url, title: 'Primeira tentativa', isLoading: true }
+          })
+      }
+
+      const second = await beginNavigation(interfacePage, sameUrl.url)
+      try {
+        const secondResponse = await sameUrl.request(1)
+        if (!stop) {
+          const nativeFailure = await contents.evaluateHandle((view) => {
+            const failure = Promise.withResolvers<{ code: number; url: string; main: boolean }>()
+            view.once('did-fail-load', (_event, code, _message, url, main) => {
+              failure.resolve({ code, url, main })
+            })
+            return { result: failure.promise }
+          })
+          try {
+            firstResponse.destroy()
+            expect(await nativeFailure.evaluate(({ result }) => result)).toEqual({
+              code: -355, // ERR_INCOMPLETE_CHUNKED_ENCODING
+              url: sameUrl.url,
+              main: true
+            })
+          } finally {
+            await nativeFailure.dispose()
+          }
+        }
+        expect(await first.evaluate(({ result }) => result)).toEqual(
+          ipcFailure(stop ? 'NAVIGATION_CANCELLED' : 'NAVIGATION_SUPERSEDED')
+        )
+        expect((await readNavigationSnapshot(interfacePage)).navigation.failure).toBeNull()
+        expect(await monitor.evaluate(({ failures }) => failures)).toEqual([])
+        if (failLatest) {
+          startPageResponse(secondResponse, 'Segunda tentativa')
+          await expect
+            .poll(() => readNavigationSnapshot(interfacePage))
+            .toMatchObject({
+              navigation: { url: sameUrl.url, title: 'Segunda tentativa', isLoading: true }
+            })
+          secondResponse.destroy()
+          expect(await second.evaluate(({ result }) => result)).toEqual(
+            ipcFailure('NAVIGATION_FAILED')
+          )
+          await expect
+            .poll(() => readNavigationSnapshot(interfacePage))
+            .toMatchObject({
+              navigation: { url: sameUrl.url, failure: { kind: 'other', url: sameUrl.url } }
+            })
+          return
+        }
+        replyWithPage(secondResponse, 'Segunda tentativa')
+        expect(await second.evaluate(({ result }) => result)).toEqual({
+          ok: true,
+          value: { url: sameUrl.url }
+        })
+        expect((await readNavigationSnapshot(interfacePage)).navigation).toMatchObject({
+          url: sameUrl.url,
+          title: 'Segunda tentativa',
+          isLoading: false,
+          failure: null
+        })
+        expect(await monitor.evaluate(({ failures }) => failures)).toEqual([])
+      } finally {
+        await second.dispose()
+      }
+    } finally {
+      await monitor.evaluate(({ unsubscribe }) => unsubscribe())
+      await monitor.dispose()
+      await first.dispose()
+      await contents.dispose()
+    }
+  })
+}
+
+test('recarregamentos sucessivos mantêm o resultado do último carregamento', async ({
+  homePage,
+  interfacePage,
+  sameUrl
+}) => {
+  await expect(interfacePage.getByRole('textbox')).toHaveValue(homePage)
+  const initial = await beginNavigation(interfacePage, sameUrl.url)
+  try {
+    replyWithPage(await sameUrl.request(0), 'Documento inicial')
+    expect(await initial.evaluate(({ result }) => result)).toEqual({
+      ok: true,
+      value: { url: sameUrl.url }
+    })
+  } finally {
+    await initial.dispose()
+  }
+
+  const monitor = await observeFailures(interfacePage)
+  try {
+    expect(await invokeNavigationControl(interfacePage, 'reload')).toEqual({
+      ok: true,
+      value: true
+    })
+    const firstReload = await sameUrl.request(1)
+    expect(await invokeNavigationControl(interfacePage, 'reloadIgnoringCache')).toEqual({
+      ok: true,
+      value: true
+    })
+    const latestReload = await sameUrl.request(2)
+    firstReload.destroy()
+    replyWithPage(latestReload, 'Recarregamento mais recente')
+    await expect
+      .poll(() => readNavigationSnapshot(interfacePage))
+      .toMatchObject({
+        navigation: {
+          url: sameUrl.url,
+          title: 'Recarregamento mais recente',
+          isLoading: false,
+          failure: null
+        }
+      })
+    expect(await monitor.evaluate(({ failures }) => failures)).toEqual([])
+
+    expect(await invokeNavigationControl(interfacePage, 'reload')).toEqual({
+      ok: true,
+      value: true
+    })
+    const failedReload = await sameUrl.request(3)
+    failedReload.destroy()
+    await expect
+      .poll(() => readNavigationSnapshot(interfacePage))
+      .toMatchObject({
+        navigation: {
+          url: sameUrl.url,
+          isLoading: false,
+          failure: { kind: 'connection', url: sameUrl.url }
+        }
+      })
+    expect(await monitor.evaluate(({ failures }) => failures)).toEqual([
+      { kind: 'connection', url: sameUrl.url }
+    ])
+  } finally {
+    await monitor.evaluate(({ unsubscribe }) => unsubscribe())
+    await monitor.dispose()
   }
 })

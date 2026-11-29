@@ -55,6 +55,15 @@ Os dois primeiros dígitos do identificador indicam a fase. As fases agrupam ár
 
 A tarefa `07.2` antecipou a recuperação do renderer interno com um limite de tentativas e encerramento após aviso nativo. A tarefa 20 acrescentou a recuperação sob demanda do processo de conteúdo externo. A tarefa `22.4` acrescentou a substituição controlada da view externa destruída, com retorno à página inicial interna. A integração desses fluxos com o ciclo de vida de múltiplas abas permanece em `04-05`.
 
+A matriz da tarefa `22.8` acrescenta os seguintes testes de conclusão obrigatórios, todos pendentes até a entrega do fluxo correspondente. [Matriz de segurança](SECURITY.md#matriz-de-segurança)
+
+- `04-02` deve validar, em Electron real, a troca entre duas abas com preservação da view de fundo, do foco e da identidade da seleção.
+- `04-03` deve validar fechamento, cancelamento e liberação de listeners em views ativas e de fundo, inclusive quando outra aba permanece aberta e quando a janela é encerrada.
+- `04-04` deve validar rejeição de eventos e comandos de abas inativas, seleções obsoletas, janelas e sessões distintas, inclusive com operações concorrentes.
+- `04-05` deve validar que a recuperação e callbacks da view destruída respeitam a aba selecionada durante e após a troca.
+- `07-01` deve validar o isolamento entre abas normais e privadas, a preservação dos dados ao fechar uma aba privada enquanto outra da sessão continua e a limpeza ao fechar a última.
+- `08-04` deve validar que descartar e recriar uma aba de fundo mantém a aba ativa e suas políticas, troca a identidade da view descartada e impede efeitos de callbacks antigos.
+
 ## 5. Interface visual
 
 | ID | Nome | Objetivo | Dependências | Critério de conclusão | Status |

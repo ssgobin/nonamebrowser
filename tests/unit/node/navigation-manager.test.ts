@@ -51,17 +51,23 @@ test('rejeita destinos inválidos sem substituir uma solicitação válida pende
   await expect(first).resolves.toEqual({ ok: true, value: { url: finalUrl } })
 })
 
-test('uma rejeição antiga não altera o resultado da navegação mais recente', async () => {
+test('uma rejeição tardia não altera a solicitação pendente para a mesma URL', async () => {
   const target = createTarget()
-  const load = Promise.withResolvers<void>()
-  target.load.mockReturnValueOnce(load.promise)
+  const firstLoad = Promise.withResolvers<void>()
+  const secondLoad = Promise.withResolvers<void>()
+  target.load.mockReturnValueOnce(firstLoad.promise).mockReturnValueOnce(secondLoad.promise)
+  target.currentUrl.mockReturnValue(initialUrl)
   const navigation = new NavigationManager(target)
   const first = navigation.navigate(initialUrl)
-  const second = navigation.navigate(finalUrl)
+  const second = navigation.navigate(initialUrl)
 
   await expect(first).resolves.toEqual(ipcFailure('NAVIGATION_SUPERSEDED'))
-  await expect(second).resolves.toEqual({ ok: true, value: { url: finalUrl } })
-  load.reject(new Error('detalhe privado da navegação antiga'))
+  firstLoad.reject(new Error('detalhe privado da navegação antiga'))
+  await firstLoad.promise.catch(() => {})
+  expect(target.load.mock.calls).toEqual([[initialUrl], [initialUrl]])
+
+  secondLoad.resolve()
+  await expect(second).resolves.toEqual({ ok: true, value: { url: initialUrl } })
 })
 
 test('devolve erro público em falhas de carregamento e da URL confirmada', async () => {

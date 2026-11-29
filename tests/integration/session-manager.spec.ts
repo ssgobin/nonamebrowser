@@ -67,12 +67,23 @@ test('isola cookies e armazenamento por partição e limpa somente a sessão pri
           value: marker,
           expirationDate: Date.now() / 1000 + 3600
         })
-        await view.executeJavaScript(`localStorage.setItem('scope', ${JSON.stringify(marker)})`)
+        await view.executeJavaScript(`(async () => {
+          const marker = ${JSON.stringify(marker)}
+          localStorage.setItem('scope', marker)
+          const cache = await caches.open('scope')
+          await cache.put('/partition-marker', new Response(marker))
+        })()`)
       }
 
       function read(view: WebContents): Promise<unknown> {
         return view.executeJavaScript(
-          `({ cookie: document.cookie, storage: localStorage.getItem('scope') })`
+          `(async () => {
+            const cached = await caches.match('/partition-marker')
+            return {
+              cookie: document.cookie, storage: localStorage.getItem('scope'),
+              cached: cached ? await cached.text() : null
+            }
+          })()`
         )
       }
 
@@ -153,15 +164,19 @@ test('isola cookies e armazenamento por partição e limpa somente a sessão pri
     }
   )
 
-  const normal = { cookie: 'scope=normal', storage: 'normal' }
-  const internal = { cookie: 'scope=internal', storage: 'internal' }
-  const first = { cookie: 'scope=first-private', storage: 'first-private' }
-  const second = { cookie: 'scope=second-private', storage: 'second-private' }
+  const normal = { cookie: 'scope=normal', storage: 'normal', cached: 'normal' }
+  const internal = { cookie: 'scope=internal', storage: 'internal', cached: 'internal' }
+  const first = { cookie: 'scope=first-private', storage: 'first-private', cached: 'first-private' }
+  const second = {
+    cookie: 'scope=second-private',
+    storage: 'second-private',
+    cached: 'second-private'
+  }
   expect(result).toMatchObject({
     initial: [normal, normal, internal, first, first, second],
     stillOpen: first,
     retired: true,
-    cleared: { cookie: '', storage: null },
+    cleared: { cookie: '', storage: null, cached: null },
     preserved: [normal, internal, second],
     isolated: true,
     protocolHidden: [true, true, true],

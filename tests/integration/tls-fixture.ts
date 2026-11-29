@@ -1,10 +1,9 @@
-import { execFile, spawn } from 'node:child_process'
+import { execFile } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
-import { once } from 'node:events'
 import { mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path'
-import { createInterface } from 'node:readline'
+import { connect } from 'node:tls'
 import { promisify } from 'node:util'
 
 const run = promisify(execFile)
@@ -123,8 +122,7 @@ export async function createTlsMaterial() {
         '20200102000000Z'
       ])
     ])
-    await execute(['x509', '-in', 'root.pem', '-outform', 'DER', '-out', 'root.cer'])
-    // Nenhuma chave capaz de emitir certificados permanece quando a raiz é temporariamente confiada.
+    // Só as folhas são necessárias para os servidores de teste.
     await Promise.all(['root.key', 'issuer.key'].map((key) => rm(join(directory, key))))
     const issuer = await readFile(join(directory, 'issuer.pem'), 'utf8')
     async function credentials(name: string) {
@@ -137,50 +135,24 @@ export async function createTlsMaterial() {
     const [valid, wrongName, expired] = await Promise.all(
       ['valid', 'wrongName', 'expired'].map(credentials)
     )
-    return { valid, wrongName, expired, root: join(directory, 'root.cer'), remove }
+    const root = await readFile(join(directory, 'root.pem'))
+    return { valid, wrongName, expired, root, remove }
   } catch (error) {
     await remove()
     throw error
   }
 }
 
-export async function trustTemporaryRoot(path: string) {
-  const child = spawn(
-    'powershell.exe',
-    [
-      '-NoProfile',
-      '-NonInteractive',
-      '-File',
-      resolve('tests/integration/fixtures/temporary-root.ps1'),
-      '-CertificatePath',
-      path
-    ],
-    { windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] }
-  )
-  const exit = once(child, 'exit')
-  let diagnostics = ''
-  child.stderr.setEncoding('utf8').on('data', (chunk: string) => {
-    diagnostics += chunk
+export function verifyLoopbackChain(port: number, ca: Buffer) {
+  return new Promise<{ fingerprint: string | null; error: string | undefined }>((resolve) => {
+    const socket = connect({ host: '127.0.0.1', port, ca, rejectUnauthorized: true })
+    socket.setTimeout(5_000, () => socket.destroy(new Error('Tempo limite da verificação TLS.')))
+    socket.once('secureConnect', () => {
+      resolve({ fingerprint: socket.getPeerCertificate().fingerprint256, error: undefined })
+      socket.end()
+    })
+    socket.once('error', (error: Error & { code?: string }) =>
+      resolve({ fingerprint: null, error: error.code ?? error.message })
+    )
   })
-  const lines = createInterface({ input: child.stdout })
-  try {
-    const ready = await Promise.race([
-      once(lines, 'line', { signal: AbortSignal.timeout(10_000) }).then(([line]) => line),
-      exit.then(() => null)
-    ])
-    if (ready !== 'ready') throw new Error(`A raiz temporária não foi aceita. ${diagnostics}`)
-  } catch (error) {
-    child.stdin.end()
-    await exit
-    throw error
-  } finally {
-    lines.close()
-  }
-
-  return async () => {
-    child.stdin.end()
-    const [code, signal] = await exit
-    if (code !== 0)
-      throw new Error(`Falha na remoção da raiz temporária (${code ?? signal}). ${diagnostics}`)
-  }
 }

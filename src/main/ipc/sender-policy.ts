@@ -1,5 +1,5 @@
 import type { IpcMainInvokeEvent, WebContents, WebFrameMain } from 'electron'
-import { matchesInternalDocument, type InternalDocument } from '../../shared/internal-ui'
+import { matchesInternalDocument, type InternalDocument } from '../../shared/internal-ui.ts'
 
 type SenderFrame = Pick<
   WebFrameMain,
