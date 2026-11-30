@@ -22,6 +22,11 @@ test('preserva eventos recentes, o rascunho e a limpeza da assinatura ao mudar d
   const listeners = new Set<Parameters<NoxApi['onNavigationStateChanged']>[0]>()
   const unsubscribe = vi.fn()
   const bridge = {
+    onTabRegistryChanged: () => () => {},
+    getTabRegistry: async () => ({
+      ok: true as const,
+      value: { activeTabId: null, tabs: [], revision: 0, orderVersion: 0 }
+    }),
     getAppVersion: async () => ({ ok: true, value: '0.1.0' }),
     getInterfaceState: vi.fn(() => {
       expect(listeners.size).toBe(1)
@@ -42,7 +47,12 @@ test('preserva eventos recentes, o rascunho e a limpeza da assinatura ao mudar d
     }
   } satisfies Pick<
     NoxApi,
-    'getAppVersion' | 'getInterfaceState' | 'confirmInterfaceReady' | 'onNavigationStateChanged'
+    | 'getAppVersion'
+    | 'getInterfaceState'
+    | 'confirmInterfaceReady'
+    | 'onNavigationStateChanged'
+    | 'onTabRegistryChanged'
+    | 'getTabRegistry'
   >
 
   vi.stubGlobal('nox', bridge)
@@ -52,7 +62,6 @@ test('preserva eventos recentes, o rascunho e a limpeza da assinatura ao mudar d
         <App />
       </StrictMode>
     )
-    const input = screen.getByRole('textbox', { name: 'Endereço ou pesquisa' })
     const snapshot: ActiveNavigationSnapshot = {
       tabId: 'tab:a',
       viewId: 'view:a1',
@@ -78,6 +87,7 @@ test('preserva eventos recentes, o rascunho e a limpeza da assinatura ao mudar d
     }
 
     act(() => listeners.forEach((listener) => listener(snapshot)))
+    const input = screen.getByRole('textbox', { name: 'Endereço ou pesquisa' })
     fireEvent.change(input, { target: { value: 'rascunho' } })
     expect(bridge.confirmInterfaceReady).not.toHaveBeenCalled()
     await act(async () => {

@@ -3,12 +3,18 @@ import type { Session, WebContents } from 'electron'
 import {
   configureExternalSession,
   configureRestrictedSession,
+  isExternalSessionAuthorized,
   revokeExternalSession,
   type RestrictedSession
 } from '../security/external-content.ts'
 
 const internalPartition = 'nox-internal'
 const normalPartition = 'persist:nox-browsing'
+
+export type BrowsingRecoverySession<Partition> = Readonly<{
+  session: Partition
+  discardIfUnused?: () => void
+}>
 
 type ManagedSession = RestrictedSession &
   Pick<Session, 'clearData' | 'clearAuthCache' | 'closeAllConnections'>
@@ -77,6 +83,7 @@ async function clearPrivateData(session: ManagedSession): Promise<void> {
 
 export class SessionManager<Partition extends ManagedSession = Session> {
   readonly #fromPartition: PartitionFactory<Partition>
+  readonly #privateProfiles = new WeakMap<Partition, PrivateSession<Partition>>()
   #internal: Partition | undefined
   #normal: Partition | undefined
 
@@ -93,7 +100,31 @@ export class SessionManager<Partition extends ManagedSession = Session> {
   }
 
   createPrivateSession(): PrivateSession<Partition> {
-    return new PrivateSession(this.#createSession(`nox-private-${randomUUID()}`))
+    const session = this.#createSession(`nox-private-${randomUUID()}`)
+    const profile = new PrivateSession(session)
+    this.#privateProfiles.set(session, profile)
+    return profile
+  }
+
+  trackBrowsingContents(contents: SessionContents<Partition>): void {
+    this.#privateProfiles.get(contents.session)?.trackWebContents(contents)
+  }
+
+  resolveRecoverySession(previous: Partition): BrowsingRecoverySession<Partition> | null {
+    if (previous === this.#normal) {
+      return isExternalSessionAuthorized(previous) ? { session: previous } : null
+    }
+    if (!this.#privateProfiles.has(previous)) return null
+    if (isExternalSessionAuthorized(previous)) return { session: previous }
+
+    const replacement = this.createPrivateSession()
+    return {
+      session: replacement.session,
+      discardIfUnused: () => {
+        // Se uma view ainda estiver a terminar, destroyed executará a limpeza.
+        void replacement.dispose().catch(() => {})
+      }
+    }
   }
 
   #createSession(partition: string): Partition {

@@ -6,6 +6,7 @@ import {
   type NavigationState,
   type NavigationViewId
 } from '../../shared/navigation-state'
+import { maxTabLabelLength } from '../../shared/tab-state'
 import { logBrowsingRendererGone } from '../diagnostics'
 import {
   externalWebPreferences,
@@ -14,9 +15,15 @@ import {
   parseExternalNavigationUrl,
   wasContainedByNavigationPolicy
 } from '../security/external-content'
+import {
+  observeExternalTabRequests,
+  type ExternalTabRequest
+} from '../security/external-window-opening'
 import { classifyNavigationFailure } from './navigation-failure'
 import { NavigationManager } from './navigation-manager'
+import { trackPageFavicon } from './page-favicon'
 import { createVoluntaryClose } from './voluntary-close'
+import { prepareWindowClose } from './window-close-check'
 
 const homePageUrl = 'https://example.com/'
 
@@ -31,6 +38,8 @@ type ProgrammaticLoad = {
 export type BrowsingViewUpdate = Readonly<{ viewId: NavigationViewId }> &
   (
     | Readonly<{ kind: 'navigation'; navigation: NavigationState }>
+    | Readonly<{ kind: 'favicon'; favicon: string | null }>
+    | Readonly<{ kind: 'open-tab'; request: ExternalTabRequest }>
     | Readonly<{ kind: 'destroyed'; cause: 'voluntary' | 'containment' | 'unexpected' }>
   )
 
@@ -49,6 +58,18 @@ export function createBrowsingView(
   let canReturnToPage = false
   let state = initialNavigationState
   const voluntaryClose = createVoluntaryClose(contents, isAvailable)
+  const favicons = trackPageFavicon(contents, (favicon) => {
+    if (isAvailable()) onNavigationStateChanged({ viewId, kind: 'favicon', favicon })
+  })
+  const externalTabs = observeExternalTabRequests(
+    contents,
+    () => pageReady && isAvailable(),
+    (request) => onNavigationStateChanged({ viewId, kind: 'open-tab', request })
+  )
+
+  function readTitle(): string | null {
+    return contents.getTitle().slice(0, maxTabLabelLength).toWellFormed().trim() || null
+  }
 
   function isAvailable(): boolean {
     return !closing && !contents.isDestroyed() && !wasContainedByNavigationPolicy(contents)
@@ -98,6 +119,7 @@ export function createBrowsingView(
 
     canReturnToPage = returnToPage
     pageReady = false
+    if (!returnToPage) favicons.setDocument(null)
     publishState({ url, title: returnToPage ? state.title : null, failure })
   }
 
@@ -160,6 +182,8 @@ export function createBrowsingView(
     programmaticLoad = null
     canReturnToPage = false
     navigation.dispose()
+    favicons.dispose()
+    externalTabs.dispose()
     contents.off('did-start-loading', publishLoading)
     contents.off('did-stop-loading', onStopLoading)
     contents.off('page-title-updated', onTitleUpdated)
@@ -195,7 +219,7 @@ export function createBrowsingView(
     if (!pageReady || !isAvailable() || contents.isCrashed()) return
     if (parseExternalNavigationUrl(contents.mainFrame.url)?.href !== state.url) return
 
-    publishState({ title: contents.getTitle() || null })
+    publishState({ title: readTitle() })
   }
 
   function reportLoadFailure(errorCode: number, url: string): void {
@@ -259,7 +283,8 @@ export function createBrowsingView(
 
     if (attempt?.url === committed.href) attempt.committed = true
     else attempt = { url: committed.href, committed: true }
-    showPage(committed.href, contents.getTitle() || null)
+    favicons.setDocument(committed)
+    showPage(committed.href, readTitle())
   }
 
   function onFrameNavigate(
@@ -284,7 +309,7 @@ export function createBrowsingView(
     if (attempt?.committed) attempt.url = committed.href
     publishState({
       url: committed.href,
-      title: pageReady ? contents.getTitle() || null : state.title
+      title: pageReady ? readTitle() : state.title
     })
   }
 
@@ -380,7 +405,7 @@ export function createBrowsingView(
   }
 
   try {
-    installExternalNavigationPolicy(contents)
+    installExternalNavigationPolicy(contents, externalTabs.request)
   } catch (error) {
     forceDispose()
     throw error
@@ -429,6 +454,7 @@ export function createBrowsingView(
       return true
     },
     requestClose: voluntaryClose.request,
+    prepareWindowClose: (attempt: AbortController) => prepareWindowClose(contents, attempt),
     cancelClose: voluntaryClose.cancel,
     forceDispose
   }

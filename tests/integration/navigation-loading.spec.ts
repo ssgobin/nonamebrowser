@@ -183,7 +183,7 @@ test('interrompe a requisição em andamento e restaura a barra sem exibir erro'
   })
   expect(
     await application.evaluate(({ BaseWindow }) => BaseWindow.getAllWindows()[0].getTitle())
-  ).toBe('Nox Browser')
+  ).toBe('Nox Browser — Página inicial de teste')
 })
 
 test.describe('primeira página com recurso pendente', () => {

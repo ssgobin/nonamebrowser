@@ -1,6 +1,10 @@
 import { EventEmitter } from 'node:events'
 import type { Session } from 'electron'
 import { expect, test, vi } from 'vitest'
+import {
+  configureExternalSession,
+  isExternalSessionAuthorized
+} from '../../../src/main/security/external-content'
 import { SessionManager } from '../../../src/main/sessions/session-manager'
 
 class TestSession extends EventEmitter {
@@ -138,4 +142,35 @@ test('mantém a falha de limpeza automática na promessa sem registrar atividade
   } finally {
     log.mockRestore()
   }
+})
+
+test('mantém uma partição privada ativa e substitui uma partição revogada apenas por outra em memória', async () => {
+  const createPartition = vi.fn((name: string) => ({ name, session: new TestSession() }))
+  const manager = new SessionManager((name) => createPartition(name).session)
+  const normal = manager.getNormalSession()
+  const internal = manager.getInternalSession()
+  const profile = manager.createPrivateSession()
+  const previous = profile.session
+  const remaining = new TestContents(previous)
+  profile.trackWebContents(remaining)
+
+  expect(manager.resolveRecoverySession(normal)).toEqual({ session: normal })
+  expect(manager.resolveRecoverySession(internal)).toBeNull()
+  expect(manager.resolveRecoverySession(new TestSession())).toBeNull()
+  expect(manager.resolveRecoverySession(previous)).toEqual({ session: previous })
+
+  remaining.destroy()
+  expect(isExternalSessionAuthorized(previous)).toBe(false)
+  expect(() => configureExternalSession(previous)).toThrow('revogada')
+  const replacement = manager.resolveRecoverySession(previous)
+  expect(replacement?.session).not.toBe(previous)
+  expect(replacement?.session).not.toBe(normal)
+  expect(createPartition.mock.lastCall?.[0]).toMatch(/^nox-private-/)
+  expect(replacement && isExternalSessionAuthorized(replacement.session)).toBe(true)
+
+  replacement?.discardIfUnused?.()
+  expect(replacement && isExternalSessionAuthorized(replacement.session)).toBe(false)
+  await profile.dispose()
+  expect(previous.clearData).toHaveBeenCalledOnce()
+  expect(replacement?.session.clearData).toHaveBeenCalledOnce()
 })

@@ -42,13 +42,14 @@ export class ActiveNavigation<View extends NavigationView> {
     if (!ready) this.#invalidateCommands()
   }
 
-  select(tabId: TabId, view: View, navigation: NavigationState): ActiveNavigationSnapshot {
+  select(tabId: TabId, view: View | null, navigation: NavigationState): ActiveNavigationSnapshot {
     const current = this.#snapshot
-    if (current?.tabId === tabId && current.viewId === view.viewId) {
-      return this.update(tabId, view.viewId, navigation) ?? current
+    const viewId = view?.viewId ?? null
+    if (current?.tabId === tabId && current.viewId === viewId) {
+      return viewId === null ? current : (this.update(tabId, viewId, navigation) ?? current)
     }
     this.#view = view
-    return this.#changeSelection(tabId, view.viewId, navigation)
+    return this.#changeSelection(tabId, viewId, navigation)
   }
 
   update(

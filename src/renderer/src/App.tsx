@@ -9,6 +9,7 @@ import {
 } from '../../shared/navigation-state'
 import { AddressBar } from './AddressBar'
 import { NavigationError } from './NavigationError'
+import { TabStrip } from './TabStrip'
 
 export function App() {
   const [version, setVersion] = useState<string>()
@@ -68,6 +69,7 @@ export function App() {
         <h1>Nox Browser</h1>
         {version && <p className="app-version">Versão {version}</p>}
       </div>
+      <TabStrip api={api} activeTabId={snapshot?.tabId} />
       <div className="navigation-row">
         <div className="navigation-controls">
           <button
@@ -109,6 +111,8 @@ export function App() {
           </button>
         </div>
         <AddressBar
+          key={snapshot?.tabId}
+          autoFocus={Boolean(snapshot && !navigation.url && !navigation.failure)}
           currentUrl={navigation.url ?? ''}
           selectionVersion={snapshot?.selectionVersion}
           submitAddress={
@@ -123,6 +127,11 @@ export function App() {
       </div>
       {navigation.isLoading && (
         <progress className="loading-indicator" aria-label="Carregando página" />
+      )}
+      {snapshot && !navigation.url && !navigation.failure && !navigation.isLoading && (
+        <section className="new-tab-page">
+          <h2>Nova aba</h2>
+        </section>
       )}
       {navigation.failure && (
         <NavigationError

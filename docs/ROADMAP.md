@@ -29,7 +29,7 @@ Os dois primeiros dígitos do identificador indicam a fase. As fases agrupam ár
 | `02-04` | Identidade do remetente IPC | Autorizar no main apenas o frame principal ativo de uma view interna registrada, na origem esperada. | `02-03` | Remetentes desconhecidos, subframes, frames destruídos e origens divergentes são rejeitados antes de qualquer efeito. | Pendente |
 | `02-05` | Ponte IPC tipada | Expor via `contextBridge` a leitura inicial do estado da janela, com um contrato validado no main. | `02-04` | A interface autorizada obtém o estado da própria janela. Argumentos inválidos são rejeitados e a ponte disponibiliza apenas o método previsto. | Pendente |
 | `02-06` | Permissões por padrão | Negar acesso sensível sem autorização em todas as sessões, incluindo caminhos específicos de captura e dispositivos. | `02-01`, `10-01` | Uma página de teste recebe negação para solicitações sensíveis no frame principal e em subframes. | Pendente |
-| `02-07` | Bloqueio de pop-ups | Bloquear a abertura direta de janelas nas views internas e externas. | `02-01`, `10-01` | Solicitações de abertura não criam janelas nem acionam aplicativos externos. | Pendente |
+| `02-07` | Bloqueio de pop-ups | Bloquear a abertura direta de janelas nas views internas e externas. | `02-01`, `10-01` | Solicitações de abertura não criam janelas nem acionam aplicativos externos. | Concluído na Tarefa 31 |
 | `02-08` | Bloqueio inicial de downloads | Interceptar downloads de sites até que o fluxo de salvamento seguro do MVP esteja disponível. | `02-01`, `10-01` | Uma tentativa de download é cancelada no main e não grava arquivo. | Pendente |
 
 ## 3. Engine de navegação
@@ -48,19 +48,43 @@ Os dois primeiros dígitos do identificador indicam a fase. As fases agrupam ár
 | ID | Nome | Objetivo | Dependências | Critério de conclusão | Status |
 | --- | --- | --- | --- | --- | --- |
 | `04-01` | Registro de abas | Manter no main os IDs, a ordem, a sessão e o estado das abas por janela. | `03-05` | Cada janela começa com uma aba lógica. Criar uma aba gera ID único e associa a ela os eventos do `WebContents` correto. | Concluído na Tarefa 23 |
-| `04-02` | Seleção de abas | Alternar a view ativa e preservar as páginas de segundo plano. | `04-01` | Alternar entre duas abas muda o conteúdo visível e mantém o estado da página em segundo plano. | Pendente |
-| `04-03` | Fechamento de abas | Encerrar `WebContents` e liberar views e listeners ao fechar uma aba ou janela. | `04-02` | Fechar uma aba seleciona a próxima opção válida. Cancelar a saída conserva a aba, e encerrar a janela libera views anexadas, desanexadas e interna. | Pendente |
+| `04-02` | Seleção de abas | Alternar a view ativa e preservar as páginas de segundo plano. | `04-01` | Alternar entre duas abas muda o conteúdo visível e mantém o estado da página em segundo plano. | Concluído na Tarefa 25 |
+| `04-03` | Fechamento de abas | Encerrar `WebContents` e liberar views e listeners ao fechar uma aba ou janela. | `04-02` | Fechar a aba ativa seleciona a próxima à direita, ou a anterior no fim da lista. Fechar a última abre uma aba vazia. Cancelar conserva o estado da operação, e encerrar a janela libera as views anexadas, desanexadas e interna. | Fechamento individual e cancelamento da janela validados nas Tarefas 26 e 32.1 |
 | `04-04` | Estado das abas no renderer | Publicar pelo IPC o estado confirmado das abas com revisão crescente por janela. | `02-05`, `03-04`, `04-03` | A interface recupera o estado ao recarregar e ignora revisões antigas. Comandos e respostas respeitam a janela e a sessão autorizadas. | Pendente |
 | `04-05` | Recuperação de views | Recuperar o estado após falha de um `WebContents`. | `03-04`, `04-04` | Uma falha externa preserva a aba e permite recriá-la. Se a interface falhar, o conteúdo externo fica oculto até a recuperação do estado e do layout. | Parcial |
+| `04-06` | Metadados das abas | Exibir título e favicon por aba, com fallback local e validação dos dados. | `03-05`, `04-01` | Atualizações de título e favicon acompanham a view correspondente, inclusive em segundo plano. A navegação entre origens e os callbacks descartados ficam cobertos em teste. | Concluído na Tarefa 27 |
+| `04-07` | Reordenação de abas | Mover abas na ordem mantida pelo main, por arraste ou teclado. | `04-01`, `04-02`, `04-03` | A lista indica o destino, mantém a seleção e as views e atualiza os atalhos numéricos. Cancelar ou soltar após uma mudança concorrente preserva a ordem confirmada. | Concluído na Tarefa 28 |
+| `04-08` | Abas fixadas | Priorizar abas fixadas em um grupo compacto no início da lista. | `04-03`, `04-06`, `04-07` | Fixar e desfixar preserva as views e a seleção. Arraste e teclado reordenam dentro de cada grupo. O menu permite fechar uma aba fixada explicitamente. | Concluído na Tarefa 29 |
+| `04-09` | Reabrir abas fechadas | Recuperar até 20 abas fechadas da sessão normal durante a vida da janela. | `04-03`, `04-07`, `04-08` | Ctrl+Shift+T reabre a mais recente em uma view protegida, respeitando posição e fixação. Uma falha mantém a entrada, e abas privadas ficam fora do registro. | Concluído na Tarefa 30 |
+| `04-10` | Abertura segura de links em abas | Encaminhar cliques válidos em links externos para novas abas protegidas. | `02-07`, `04-01`, `04-02` | Links autorizados abrem na sessão de origem em primeiro ou segundo plano. Pedidos automáticos, inválidos ou repetidos ficam bloqueados. | Concluído na Tarefa 31 |
+| `04-11` | Auditoria do sistema de múltiplas abas | Validar estabilidade, segurança e ciclo de vida antes da fase de design. | Tarefas 23 a 31 | A auditoria registra evidências do código, testes e estresse com pelo menos 20 abas. A evolução requer aprovação sem falha relevante de ciclo de vida. | Aprovado com ressalvas na Tarefa 32.4 |
 
-A Tarefa 23 migrou o fluxo de aba única para o `TabManager`. O registro, a seleção interna, a substituição de views e o descarte são gerenciados no main. A janela compõe a view selecionada e o IPC existente continua restrito à seleção ativa. A criação de novas abas pelo usuário é a Tarefa 24.
+A Tarefa 23 migrou o fluxo inicial para o `TabManager`. A Tarefa 24 concluiu a criação de abas pelo botão e pelo atalho Ctrl+T, inclusive com foco no conteúdo externo. Cada nova aba é selecionada e abre uma página interna sem requisições externas. A Tarefa 25 integrou a alternância pela lista horizontal provisória, Ctrl+Tab, Ctrl+Shift+Tab e Ctrl+1 a Ctrl+9. A troca conserva a instância e o estado de cada aba.
+
+A Tarefa 26 integrou o fechamento pelo botão da aba, clique do meio e Ctrl+W. Fechamentos repetidos compartilham a tentativa da mesma aba, e pedidos para abas diferentes são processados em sequência.
+
+A Tarefa 27 integrou títulos e favicons à lista de abas. Em Electron real, os testes cobrem títulos de SPA e com HTML literal, truncamento, atualização em segundo plano, favicon inválido, restrições de carregamento e navegação entre origens.
+
+A Tarefa 28 integrou o arraste e Ctrl+Shift+←/→ quando o botão da aba está focado. As movimentações usam a versão da ordem como condição para aplicar o destino. Criação, fechamento ou outra movimentação invalidam a prévia pendente.
+
+A Tarefa 29 acrescentou fixação e desfixação pelo menu nativo. As abas fixadas exibem o ícone com título no tooltip. O clique do meio e Ctrl+W são bloqueados para abas fixadas, que podem ser fechadas pelo menu.
+
+A Tarefa 30 acrescentou um registro em memória por janela e o atalho Ctrl+Shift+T. Cada reabertura carrega o destino em uma nova view. O título recebido na nova navegação tem prioridade, e o histórico da nova aba começa vazio.
+
+A Tarefa 31 validou em Electron real a abertura de links em abas gerenciadas, o bloqueio de pop-ups automáticos, de destinos inválidos e de preferências fornecidas por sites, além do isolamento do destino aberto a partir de uma sessão privada. [Política e limitações](SECURITY.md#urls-novas-janelas-e-certificados)
+
+A Tarefa 32 registrou a reprovação no momento da auditoria. A Tarefa 32.1 corrigiu a perda de abas no cancelamento do encerramento e validou o fluxo com várias abas no Electron real. [Relatório e evidências da correção](audits/TASK-32.md#revalidação-da-tarefa-321)
+
+A Tarefa 32.2 corrigiu a recuperação da última view privada. Uma partição revogada fica indisponível e a recuperação retorna à página inicial em uma nova partição privada vazia. `07-01` ainda abrange a integração da sessão privada à interface. [Evidências da Tarefa 32.2](audits/TASK-32.md#revalidação-da-tarefa-322)
+
+A Tarefa 32.4 revalidou as correções e aprovou com ressalvas a prontidão para iniciar a fase de design. A instabilidade de inicialização permanece sem causa atribuída, e o crescimento de memória observado nas amostras curtas ainda precisa de caracterização. [Parecer e medições da reauditoria](audits/TASK-32.4.md)
 
 A tarefa `07.2` antecipou a recuperação do renderer interno com um limite de tentativas e encerramento após aviso nativo. A tarefa 20 acrescentou a recuperação sob demanda do processo de conteúdo externo. A tarefa `22.4` acrescentou a substituição controlada da view externa destruída, com retorno à página inicial interna. A recuperação da view da aba atual agora passa pelo `TabManager`. A validação durante a troca real entre abas permanece em `04-05`.
 
-A matriz da tarefa `22.8` acrescenta os seguintes testes de conclusão obrigatórios, todos pendentes até a entrega do fluxo correspondente. [Matriz de segurança](SECURITY.md#matriz-de-segurança)
+A matriz da tarefa `22.8` acrescenta os seguintes testes de conclusão obrigatórios. [Matriz de segurança](SECURITY.md#matriz-de-segurança)
 
-- `04-02` deve validar, em Electron real, a troca entre duas abas com preservação da view de fundo, do foco e da identidade da seleção.
-- `04-03` deve validar fechamento, cancelamento e liberação de listeners em views ativas e de fundo, inclusive quando outra aba permanece aberta e quando a janela é encerrada.
+- `04-02` validou em Electron real a troca entre abas, a preservação da view de fundo, o foco por atalho e a identidade da seleção.
+- `04-03` validou em Electron real fechamento individual, descarte durante confirmação, ciclos repetidos e liberação de listeners. Cancelar o encerramento preserva as abas já consultadas, com a ordem, a seleção e as views originais. [Evidências da Tarefa 32.1](audits/TASK-32.md#revalidação-da-tarefa-321)
 - `04-04` deve validar rejeição de eventos e comandos de abas inativas, seleções obsoletas, janelas e sessões distintas, inclusive com operações concorrentes.
 - `04-05` deve validar que a recuperação e callbacks da view destruída respeitam a aba selecionada durante e após a troca.
 - `07-01` deve validar o isolamento entre abas normais e privadas, a preservação dos dados ao fechar uma aba privada enquanto outra da sessão continua e a limpeza ao fechar a última.

@@ -71,7 +71,16 @@ test('consulta a versão real do aplicativo pela ponte IPC', async ({
     'retry',
     'getNavigationState',
     'onNavigationStateChanged',
-    'onFocusAddressBar'
+    'onFocusAddressBar',
+    'createTab',
+    'getTabRegistry',
+    'onTabRegistryChanged',
+    'activateTab',
+    'closeTab',
+    'moveTab',
+    'setTabPinned',
+    'openTabContextMenu',
+    'reopenClosedTab'
   ])
   expect(await interfacePage.evaluate(() => window.nox.getAppVersion())).toEqual({
     ok: true,
@@ -92,11 +101,19 @@ test('rejeita argumentos inesperados no preload', async ({ interfacePage }) => {
       Reflect.apply(window.nox.reloadIgnoringCache, window.nox, [null]),
       Reflect.apply(window.nox.stopLoading, window.nox, [null]),
       Reflect.apply(window.nox.retry, window.nox, [null]),
-      Reflect.apply(window.nox.getNavigationState, window.nox, [null])
+      Reflect.apply(window.nox.getNavigationState, window.nox, [null]),
+      Reflect.apply(window.nox.createTab, window.nox, [{ url: 'https://example.test/' }]),
+      Reflect.apply(window.nox.getTabRegistry, window.nox, [null]),
+      Reflect.apply(window.nox.activateTab, window.nox, ['tab:one', 'tab:two']),
+      Reflect.apply(window.nox.closeTab, window.nox, [{ tabId: 'tab:one' }]),
+      Reflect.apply(window.nox.moveTab, window.nox, ['tab:one', 0.5, 1]),
+      Reflect.apply(window.nox.setTabPinned, window.nox, ['tab:one', 'true']),
+      Reflect.apply(window.nox.openTabContextMenu, window.nox, ['tab:one', 1]),
+      Reflect.apply(window.nox.reopenClosedTab, window.nox, ['https://example.test/'])
     ])
   )
 
-  expect(results).toEqual(Array(11).fill(ipcFailure('INVALID_PAYLOAD')))
+  expect(results).toEqual(Array(19).fill(ipcFailure('INVALID_PAYLOAD')))
 })
 
 test('rejeita payload inválido no main sem depender da validação do preload', async ({
@@ -176,7 +193,15 @@ for (const channel of [
   ipcChannels.reloadIgnoringCache,
   ipcChannels.stopLoading,
   ipcChannels.retry,
-  ipcChannels.getNavigationState
+  ipcChannels.getNavigationState,
+  ipcChannels.createTab,
+  ipcChannels.getTabRegistry,
+  ipcChannels.activateTab,
+  ipcChannels.closeTab,
+  ipcChannels.moveTab,
+  ipcChannels.setTabPinned,
+  ipcChannels.openTabContextMenu,
+  ipcChannels.reopenClosedTab
 ]) {
   test(`o main rejeita argumentos em ${channel}`, async ({ application, interfaceContents }) => {
     const result = await invokeFromTestPreload(
@@ -220,7 +245,11 @@ test('nega IPC a uma view interna não registrada, mesmo com a mesma origem', as
             window.nox.getAppVersion(), window.nox.navigate(url, target),
             window.nox.getNavigationState(), window.nox.submitAddress(url, target),
             window.nox.goBack(target), window.nox.goForward(target), window.nox.reload(target),
-            window.nox.reloadIgnoringCache(target), window.nox.stopLoading(target), window.nox.retry(target)
+            window.nox.reloadIgnoringCache(target), window.nox.stopLoading(target), window.nox.retry(target),
+            window.nox.createTab(), window.nox.getTabRegistry(), window.nox.activateTab(target.tabId),
+            window.nox.closeTab(target.tabId), window.nox.moveTab(target.tabId, 0, 1),
+            window.nox.setTabPinned(target.tabId, true), window.nox.openTabContextMenu(target.tabId),
+            window.nox.reopenClosedTab()
           ])
         })()`)) as unknown
       } finally {
@@ -235,7 +264,7 @@ test('nega IPC a uma view interna não registrada, mesmo com a mesma origem', as
     }
   )
 
-  expect(result).toEqual(Array(10).fill(ipcFailure('FORBIDDEN')))
+  expect(result).toEqual(Array(18).fill(ipcFailure('FORBIDDEN')))
   expect(localPage.requests()).toBe(0)
 })
 
@@ -325,7 +354,16 @@ test('mantém canais e operações desconhecidas fora da ponte', async ({
       'retry',
       'getNavigationState',
       'onNavigationStateChanged',
-      'onFocusAddressBar'
+      'onFocusAddressBar',
+      'createTab',
+      'getTabRegistry',
+      'onTabRegistryChanged',
+      'activateTab',
+      'closeTab',
+      'moveTab',
+      'setTabPinned',
+      'openTabContextMenu',
+      'reopenClosedTab'
     ],
     channel: false,
     invoke: false,

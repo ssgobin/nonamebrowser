@@ -1,11 +1,13 @@
 import { once } from 'node:events'
-import { expect, type ElectronApplication } from '@playwright/test'
+import { createServer, type ServerResponse } from 'node:http'
+import { expect, type ElectronApplication, type Page } from '@playwright/test'
 import type { BaseWindow, MessageBoxOptions, MessageBoxReturnValue } from 'electron'
+import { ipcFailure } from '../../src/shared/ipc'
 import { test } from './electron.fixture'
-import { readNavigationSnapshot } from './navigation-command'
+import { navigatePage, readNavigationSnapshot, readNavigationTarget } from './navigation-command'
 
-async function observeExitDialogs(application: ElectronApplication) {
-  return application.evaluateHandle(({ dialog }) => {
+async function observeExitDialogs(application: ElectronApplication, resolveOnAbort = true) {
+  return application.evaluateHandle(({ dialog }, resolveOnAbort) => {
     const original = dialog.showMessageBox
     const prompts: {
       options: MessageBoxOptions
@@ -24,14 +26,14 @@ async function observeExitDialogs(application: ElectronApplication) {
       options.signal?.addEventListener(
         'abort',
         () => {
-          answer.resolve({ response: 0, checkboxChecked: false })
+          if (resolveOnAbort) answer.resolve({ response: 0, checkboxChecked: false })
         },
         { once: true }
       )
       return answer.promise
     }
     return { prompts }
-  })
+  }, resolveOnAbort)
 }
 
 async function editExternalPage(application: ElectronApplication, url: string) {
@@ -87,6 +89,7 @@ test('mantém o rascunho e a view ao cancelar, com um só diálogo por tentativa
     state: view.listenerCount('did-navigate'),
     navigation: view.listenerCount('did-start-navigation'),
     unload: view.listenerCount('will-prevent-unload'),
+    closeCheck: view.listenerCount('-before-unload-fired'),
     input: view.listenerCount('before-input-event')
   }))
 
@@ -115,6 +118,7 @@ test('mantém o rascunho e a view ao cancelar, com um só diálogo por tentativa
         state: view.listenerCount('did-navigate'),
         navigation: view.listenerCount('did-start-navigation'),
         unload: view.listenerCount('will-prevent-unload'),
+        closeCheck: view.listenerCount('-before-unload-fired'),
         input: view.listenerCount('before-input-event')
       }))
     )
@@ -179,6 +183,7 @@ test('respeita beforeunload no app.quit e libera todos os listeners após confir
           windowClose: window.listenerCount('close'),
           windowResize: window.listenerCount('resize'),
           temporaryUnload: contents[1].listenerCount('will-prevent-unload'),
+          closeCheck: contents[1].listenerCount('-before-unload-fired'),
           askedToQuit
         }
       }
@@ -196,6 +201,7 @@ test('respeita beforeunload no app.quit e libera todos os listeners após confir
     windowClose: 0,
     windowResize: 0,
     temporaryUnload: 0,
+    closeCheck: 0,
     askedToQuit: true
   })
   expect(await confirmation.evaluate(({ prompts }) => prompts.length)).toBe(1)
@@ -208,7 +214,7 @@ test('a contenção descarta a view e cancela a confirmação pendente', async (
 }) => {
   const { page } = await editExternalPage(application, homePage)
   const before = await readNavigationSnapshot(interfacePage)
-  const confirmation = await observeExitDialogs(application)
+  const confirmation = await observeExitDialogs(application, false)
   const external = await application.evaluateHandle(({ BaseWindow, WebContentsView }) => {
     const [, browsing] = BaseWindow.getAllWindows()[0].contentView.children
     if (!(browsing instanceof WebContentsView)) throw new Error('View de navegação ausente.')
@@ -232,7 +238,7 @@ test('a contenção descarta a view e cancela a confirmação pendente', async (
     })
     .catch(() => {})
   await expect.poll(() => external.evaluate(({ contents }) => contents.isDestroyed())).toBe(true)
-  expect(await external.evaluate(({ waitForUnload }) => waitForUnload)).toEqual([true, false])
+  expect(await external.evaluate(({ waitForUnload }) => waitForUnload)).toEqual([false])
   expect(await confirmation.evaluate(({ prompts }) => prompts[0].options.signal?.aborted)).toBe(
     true
   )
@@ -244,6 +250,11 @@ test('a contenção descarta a view e cancela a confirmação pendente', async (
       viewId: expect.stringMatching(/^view:/),
       navigation: { url: null, failure: null }
     })
+  const recovered = await readNavigationSnapshot(interfacePage)
+  await confirmation.evaluate(({ prompts }) =>
+    prompts[0].answer.resolve({ response: 1, checkboxChecked: false })
+  )
+  expect(await readNavigationSnapshot(interfacePage)).toEqual(recovered)
   expect(await application.evaluate(({ BaseWindow }) => BaseWindow.getAllWindows().length)).toBe(1)
 })
 
@@ -282,6 +293,366 @@ test('destruir a janela encerra a view gerenciada e aborta a confirmação de sa
     expect(await confirmation.evaluate(({ prompts }) => prompts[0].options.signal?.aborted)).toBe(
       true
     )
+  } finally {
+    await closing.dispose()
+    await confirmation.dispose()
+  }
+})
+
+test('fechar a janela respeita beforeunload de uma aba em segundo plano', async ({
+  application,
+  homePage,
+  interfacePage
+}) => {
+  const { input } = await editExternalPage(application, homePage)
+  const confirmation = await observeExitDialogs(application)
+  try {
+    await interfacePage.getByRole('button', { name: 'Nova aba' }).click()
+    await expect(interfacePage.getByRole('heading', { name: 'Nova aba' })).toBeVisible()
+    await application.evaluate(({ BaseWindow }) => BaseWindow.getAllWindows()[0].close())
+    await expect.poll(() => confirmation.evaluate(({ prompts }) => prompts.length)).toBe(1)
+    await confirmation.evaluate(({ prompts }) =>
+      prompts[0].answer.resolve({ response: 0, checkboxChecked: false })
+    )
+    await expect
+      .poll(() => confirmation.evaluate(({ prompts }) => prompts[0].options.signal?.aborted))
+      .toBe(true)
+    await expect(input).toHaveValue('Alteração não salva')
+    await expect(interfacePage.getByRole('listitem')).toHaveCount(2)
+
+    await application.evaluate(({ BaseWindow }) => BaseWindow.getAllWindows()[0].close())
+    await expect.poll(() => confirmation.evaluate(({ prompts }) => prompts.length)).toBe(2)
+    const exit = once(application.process(), 'exit', { signal: AbortSignal.timeout(8000) })
+    await confirmation.evaluate(({ prompts }) =>
+      prompts[1].answer.resolve({ response: 1, checkboxChecked: false })
+    )
+    expect(await exit).toEqual([0, null])
+  } finally {
+    if (!interfacePage.isClosed()) await confirmation.dispose()
+  }
+})
+
+test('cancelar depois de confirmar outra aba preserva fixação, histórico, rolagem e instâncias', async ({
+  application,
+  homePage,
+  interfacePage,
+  localPage
+}) => {
+  await expect(interfacePage.getByRole('textbox')).toHaveValue(homePage)
+  const first = await readNavigationSnapshot(interfacePage)
+  const draftUrl = new URL('/draft/first', localPage.url).href
+  await navigatePage(interfacePage, draftUrl)
+  const firstDraft = await editExternalPage(application, draftUrl)
+  await firstDraft.page.evaluate(() => {
+    document.body.style.minHeight = '3000px'
+    window.scrollTo(0, 500)
+  })
+  const scroll = await firstDraft.page.evaluate(() => window.scrollY)
+  expect(scroll).toBe(500)
+  expect(
+    await interfacePage.evaluate((tabId) => window.nox.setTabPinned(tabId, true), first.tabId)
+  ).toEqual({ ok: true, value: true })
+
+  await interfacePage.evaluate(() => window.nox.createTab())
+  const plainUrl = new URL('/plain', localPage.url).href
+  await navigatePage(interfacePage, plainUrl)
+  await interfacePage.evaluate(() => window.nox.createTab())
+  const activeUrl = new URL('/draft/active', localPage.url).href
+  await navigatePage(interfacePage, activeUrl)
+  const activeDraft = await editExternalPage(application, activeUrl)
+  const before = await readNavigationSnapshot(interfacePage)
+  const readRegistry = () => interfacePage.evaluate(() => window.nox.getTabRegistry())
+  const nativeState = () =>
+    application.evaluate(({ webContents }) =>
+      webContents.getAllWebContents().map((contents) => ({
+        id: contents.id,
+        checks: contents.listenerCount('-before-unload-fired'),
+        unload: contents.listenerCount('will-prevent-unload'),
+        navigation: contents.listenerCount('did-start-navigation'),
+        destroyed: contents.listenerCount('destroyed'),
+        attached: contents.debugger.isAttached()
+      }))
+    )
+  const registry = await readRegistry()
+  const originalNative = await nativeState()
+  expect(originalNative).toHaveLength(4)
+  const confirmation = await observeExitDialogs(application)
+  try {
+    await application.evaluate(({ BaseWindow }) => BaseWindow.getAllWindows()[0].close())
+    await expect.poll(() => confirmation.evaluate(({ prompts }) => prompts.length)).toBe(1)
+    await confirmation.evaluate(({ prompts }) =>
+      prompts[0].answer.resolve({ response: 1, checkboxChecked: false })
+    )
+    await expect.poll(() => confirmation.evaluate(({ prompts }) => prompts.length)).toBe(2)
+    await application.evaluate(({ BaseWindow }) => BaseWindow.getAllWindows()[0].close())
+    expect(await confirmation.evaluate(({ prompts }) => prompts.length)).toBe(2)
+
+    const commands = await interfacePage.evaluate(
+      async ({ tabId, firstId }) => [
+        await window.nox.createTab(),
+        await window.nox.activateTab(firstId),
+        await window.nox.closeTab(tabId),
+        await window.nox.reopenClosedTab()
+      ],
+      { tabId: before.tabId, firstId: first.tabId }
+    )
+    expect(commands).toEqual([
+      ipcFailure('TAB_CREATION_UNAVAILABLE'),
+      ipcFailure('TAB_ACTIVATION_UNAVAILABLE'),
+      ipcFailure('TAB_CLOSURE_UNAVAILABLE'),
+      ipcFailure('TAB_REOPEN_UNAVAILABLE')
+    ])
+    expect(await readRegistry()).toEqual(registry)
+    await confirmation.evaluate(({ prompts }) =>
+      prompts[1].answer.resolve({ response: 0, checkboxChecked: false })
+    )
+
+    await expect.poll(nativeState).toEqual(originalNative)
+    expect(await readRegistry()).toEqual(registry)
+    expect(await readNavigationSnapshot(interfacePage)).toEqual(before)
+    await expect(activeDraft.input).toHaveValue('Alteração não salva')
+    await activeDraft.input.fill('')
+    expect(
+      await interfacePage.evaluate((tabId) => window.nox.activateTab(tabId), first.tabId)
+    ).toEqual({ ok: true, value: true })
+    const after = await readNavigationSnapshot(interfacePage)
+    expect(after).toMatchObject({
+      tabId: first.tabId,
+      viewId: first.viewId,
+      navigation: { url: draftUrl, canGoBack: true }
+    })
+    await expect(firstDraft.input).toHaveValue('Alteração não salva')
+    expect(await firstDraft.page.evaluate(() => window.scrollY)).toBe(scroll)
+    await firstDraft.input.fill('')
+  } finally {
+    await confirmation.dispose()
+  }
+})
+
+function readTabIds(page: Page) {
+  return page.evaluate(async () => {
+    const result = await window.nox.getTabRegistry()
+    if (!result.ok) throw new Error(result.error.code)
+    return result.value.tabs.map(({ tabId }) => tabId)
+  })
+}
+
+test('botão, clique do meio e Ctrl+W preservam as outras abas e renovam a última', async ({
+  application,
+  interfacePage,
+  homePage,
+  localPage
+}) => {
+  const omnibox = interfacePage.getByRole('textbox')
+  const list = interfacePage.getByRole('list', { name: 'Abas abertas' })
+  const createTab = () =>
+    interfacePage.getByRole('button', { name: 'Nova aba', exact: true }).click()
+  await expect(omnibox).toHaveValue(homePage)
+  await createTab()
+  await createTab()
+  const [first, second, third] = await readTabIds(interfacePage)
+  await interfacePage.evaluate((id) => window.nox.activateTab(id), second)
+  await list
+    .getByRole('listitem')
+    .nth(1)
+    .getByRole('button', { name: /^Fechar aba/ })
+    .click()
+  await expect.poll(() => readTabIds(interfacePage)).toEqual([first, third])
+  const selected = await readNavigationSnapshot(interfacePage)
+  expect(selected.tabId).toBe(third)
+
+  await list
+    .getByRole('listitem')
+    .first()
+    .getByRole('button', { name: /^Ativar aba/ })
+    .click({
+      button: 'middle'
+    })
+  await expect.poll(() => readTabIds(interfacePage)).toEqual([third])
+  expect(await readNavigationSnapshot(interfacePage)).toEqual(selected)
+  expect(await interfacePage.evaluate((id) => window.nox.closeTab(id), first)).toEqual(
+    ipcFailure('TAB_CLOSURE_UNAVAILABLE')
+  )
+
+  expect(await navigatePage(interfacePage, localPage.url)).toEqual({
+    ok: true,
+    value: { url: localPage.url }
+  })
+  const probe = await application.evaluateHandle(({ webContents }, url) => {
+    const external = webContents.getAllWebContents().find((view) => view.getURL() === url)
+    if (!external) throw new Error('View externa indisponível.')
+    external.focus()
+    external.sendInputEvent({ type: 'keyDown', keyCode: 'W', modifiers: ['control'] })
+    external.sendInputEvent({ type: 'keyUp', keyCode: 'W', modifiers: ['control'] })
+    return external
+  }, localPage.url)
+  try {
+    await expect.poll(() => probe.evaluate((view) => view.isDestroyed())).toBe(true)
+    expect(await probe.evaluate((view) => view.listenerCount('before-input-event'))).toBe(0)
+  } finally {
+    await probe.dispose()
+  }
+  await expect(interfacePage.getByRole('heading', { name: 'Nova aba' })).toBeVisible()
+  await expect(omnibox).toBeFocused()
+  const [blank] = await readTabIds(interfacePage)
+  expect([first, second, third]).not.toContain(blank)
+  await expect(omnibox).toHaveValue('')
+  expect(localPage.requests()).toBe(1)
+
+  const cycles = await interfacePage.evaluate(async () => {
+    const results = []
+    for (let index = 0; index < 5; index += 1) {
+      const created = await window.nox.createTab()
+      if (!created.ok) throw new Error(created.error.code)
+      results.push(await window.nox.closeTab(created.value.tabId))
+    }
+    return results
+  })
+  expect(cycles).toEqual(Array(5).fill({ ok: true, value: true }))
+  expect(await readTabIds(interfacePage)).toEqual([blank])
+  await expect
+    .poll(() => application.evaluate(({ webContents }) => webContents.getAllWebContents().length))
+    .toBe(2)
+})
+
+test('fechar uma aba durante o carregamento encerra somente sua requisição', async ({
+  interfacePage,
+  homePage
+}) => {
+  await expect(interfacePage.getByRole('textbox')).toHaveValue(homePage)
+  const initial = await readNavigationSnapshot(interfacePage)
+  await interfacePage.getByRole('button', { name: 'Nova aba', exact: true }).click()
+  const target = await readNavigationTarget(interfacePage)
+  const requested = Promise.withResolvers<ServerResponse>()
+  const disconnected = Promise.withResolvers<void>()
+  const server = createServer((_request, response) => {
+    response.once('close', disconnected.resolve)
+    requested.resolve(response)
+  })
+  const started = once(server, 'listening')
+  server.listen(0, '127.0.0.1')
+  await started
+  try {
+    const address = server.address()
+    if (!address || typeof address === 'string') throw new Error('Fixture HTTP indisponível.')
+    const url = `http://127.0.0.1:${address.port}/pending`
+    const pending = await interfacePage.evaluateHandle(
+      ({ url, target }) => ({ load: window.nox.navigate(url, target) }),
+      { url, target }
+    )
+    try {
+      await expect(interfacePage.getByRole('progressbar')).toBeVisible()
+      await requested.promise
+      expect(await interfacePage.evaluate((id) => window.nox.closeTab(id), target.tabId)).toEqual({
+        ok: true,
+        value: true
+      })
+      await disconnected.promise
+      expect(await pending.evaluate(({ load }) => load)).toEqual(
+        ipcFailure('NAVIGATION_SUPERSEDED')
+      )
+    } finally {
+      await pending.dispose()
+    }
+    expect(await readTabIds(interfacePage)).toEqual([initial.tabId])
+    expect((await readNavigationSnapshot(interfacePage)).navigation).toEqual(initial.navigation)
+    await expect(interfacePage.getByRole('alert')).toHaveCount(0)
+    await expect(interfacePage.getByRole('progressbar')).toHaveCount(0)
+  } finally {
+    server.closeAllConnections()
+    await new Promise<void>((resolve, reject) =>
+      server.close((error) => (error ? reject(error) : resolve()))
+    )
+  }
+})
+
+test('fechamentos concorrentes compartilham beforeunload e cancelamento preserva o formulário', async ({
+  application,
+  interfacePage,
+  homePage
+}) => {
+  const { input } = await editExternalPage(application, homePage)
+  const confirmation = await observeExitDialogs(application)
+  await interfacePage.getByRole('button', { name: 'Nova aba', exact: true }).click()
+  const [first, second] = await readTabIds(interfacePage)
+  const pending = await interfacePage.evaluateHandle(
+    (ids) => ({ outcomes: Promise.all(ids.map((id) => window.nox.closeTab(id))) }),
+    [first, first, second]
+  )
+  try {
+    await expect.poll(() => confirmation.evaluate(({ prompts }) => prompts.length)).toBe(1)
+    expect(await readTabIds(interfacePage)).toEqual([first, second])
+    expect((await readNavigationSnapshot(interfacePage)).tabId).toBe(second)
+    await confirmation.evaluate(({ prompts }) =>
+      prompts[0].answer.resolve({
+        response: 0,
+        checkboxChecked: false
+      })
+    )
+    expect(await pending.evaluate(({ outcomes }) => outcomes)).toEqual([
+      { ok: true, value: false },
+      { ok: true, value: false },
+      { ok: true, value: true }
+    ])
+    expect(await readTabIds(interfacePage)).toEqual([first])
+    await expect(input).toHaveValue('Alteração não salva')
+    expect((await readNavigationSnapshot(interfacePage)).tabId).toBe(first)
+
+    await interfacePage.getByRole('button', { name: /^Fechar aba/ }).click()
+    await expect.poll(() => confirmation.evaluate(({ prompts }) => prompts.length)).toBe(2)
+    await confirmation.evaluate(({ prompts }) =>
+      prompts[1].answer.resolve({
+        response: 1,
+        checkboxChecked: false
+      })
+    )
+    await expect(interfacePage.getByRole('heading', { name: 'Nova aba' })).toBeVisible()
+    expect(await readTabIds(interfacePage)).not.toContain(first)
+  } finally {
+    await pending.dispose()
+    await confirmation.dispose()
+  }
+})
+
+test('contenção durante fechamento individual invalida a confirmação e sua resposta tardia', async ({
+  application,
+  interfacePage,
+  homePage
+}) => {
+  const { page } = await editExternalPage(application, homePage)
+  const original = await readNavigationSnapshot(interfacePage)
+  const confirmation = await observeExitDialogs(application, false)
+  const closing = await interfacePage.evaluateHandle(
+    (tabId) => ({ result: window.nox.closeTab(tabId) }),
+    original.tabId
+  )
+  try {
+    await expect.poll(() => confirmation.evaluate(({ prompts }) => prompts.length)).toBe(1)
+    await page
+      .evaluate(() => {
+        window.onbeforeunload = null
+        location.assign('about:blank')
+      })
+      .catch(() => {})
+    expect(await closing.evaluate(({ result }) => result)).toEqual({ ok: true, value: false })
+    expect(await confirmation.evaluate(({ prompts }) => prompts[0].options.signal?.aborted)).toBe(
+      true
+    )
+    await expect
+      .poll(() => readNavigationSnapshot(interfacePage))
+      .toMatchObject({
+        tabId: original.tabId,
+        selectionVersion: original.selectionVersion + 2,
+        navigation: { url: null, failure: null }
+      })
+    const recovered = await readNavigationSnapshot(interfacePage)
+    await confirmation.evaluate(async ({ prompts }) => {
+      prompts[0].answer.resolve({ response: 1, checkboxChecked: false })
+      await new Promise<void>((resolve) => setImmediate(resolve))
+    })
+    expect(await readNavigationSnapshot(interfacePage)).toEqual(recovered)
+    expect(await readTabIds(interfacePage)).toEqual([original.tabId])
+    await expect(interfacePage.getByRole('heading', { name: 'Nova aba' })).toBeVisible()
   } finally {
     await closing.dispose()
     await confirmation.dispose()

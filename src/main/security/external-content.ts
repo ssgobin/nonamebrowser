@@ -1,4 +1,4 @@
-import type { Event, Session, WebContents, WebPreferences } from 'electron'
+import type { Event, HandlerDetails, Session, WebContents, WebPreferences } from 'electron'
 import { isWebUrl } from '../../shared/web-url.ts'
 
 export type RestrictedSession = Pick<
@@ -12,7 +12,7 @@ export type RestrictedSession = Pick<
   on(event: 'will-download', listener: (event: Event) => void): unknown
 }
 
-const externalSessions = new WeakSet<RestrictedSession>()
+const externalSessions = new WeakMap<RestrictedSession, 'authorized' | 'revoked'>()
 const protectedContents = new WeakMap<WebContents, { contained: boolean }>()
 
 export function configureRestrictedSession(session: RestrictedSession): void {
@@ -24,17 +24,23 @@ export function configureRestrictedSession(session: RestrictedSession): void {
 }
 
 export function configureExternalSession(session: RestrictedSession): void {
-  if (externalSessions.has(session)) return
+  const state = externalSessions.get(session)
+  if (state === 'authorized') return
+  if (state === 'revoked') throw new Error('A sessão de navegação foi revogada.')
   configureRestrictedSession(session)
-  externalSessions.add(session)
+  externalSessions.set(session, 'authorized')
 }
 
 export function revokeExternalSession(session: RestrictedSession): void {
-  externalSessions.delete(session)
+  externalSessions.set(session, 'revoked')
+}
+
+export function isExternalSessionAuthorized(session: RestrictedSession): boolean {
+  return externalSessions.get(session) === 'authorized'
 }
 
 function requireExternalSession(session: Session): void {
-  if (!externalSessions.has(session) || session.getPreloadScripts().length !== 0) {
+  if (!isExternalSessionAuthorized(session) || session.getPreloadScripts().length !== 0) {
     throw new Error('Conteúdo externo exige uma sessão de navegação sem preload.')
   }
 }
@@ -71,7 +77,11 @@ function preventDisallowedNavigation(event: Event<{ url: string; isMainFrame: bo
   if (!parseExternalNavigationUrl(event.url, event.isMainFrame)) event.preventDefault()
 }
 
-export function installExternalNavigationPolicy(contents: WebContents): void {
+export function installExternalNavigationPolicy(
+  contents: WebContents,
+  // eslint-disable-next-line no-unused-vars -- A política da view pode encaminhar uma solicitação negada.
+  onWindowOpen?: (details: HandlerDetails) => void
+): void {
   requireExternalSession(contents.session)
   if (protectedContents.has(contents)) return
 
@@ -92,7 +102,14 @@ export function installExternalNavigationPolicy(contents: WebContents): void {
     contents.off('will-redirect', preventDisallowedNavigation)
     contents.off('did-navigate', containDisallowedNavigation)
   })
-  contents.setWindowOpenHandler(() => ({ action: 'deny' }))
+  contents.setWindowOpenHandler((details) => {
+    try {
+      if (!policy.contained) onWindowOpen?.(details)
+    } catch {
+      // O bloqueio nativo permanece ativo mesmo se o encaminhamento falhar.
+    }
+    return { action: 'deny' }
+  })
   protectedContents.set(contents, policy)
 }
 

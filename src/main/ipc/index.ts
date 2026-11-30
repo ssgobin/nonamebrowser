@@ -10,6 +10,9 @@ import {
   isNavigationControlRequest,
   isNavigationInputRequest,
   isNavigationRetryRequest,
+  isTabIdRequest,
+  isTabMoveRequest,
+  isTabPinRequest,
   type IpcArgs,
   type IpcChannel,
   type IpcResponse
@@ -17,9 +20,11 @@ import {
 import type {
   ActiveNavigationSnapshot,
   BrowsingRecoveryTarget,
-  NavigationCommandTarget
+  NavigationCommandTarget,
+  TabId
 } from '../../shared/navigation-state'
 import type { NavigationManager } from '../navigation/navigation-manager'
+import type { TabRegistrySnapshot } from '../../shared/tab-state'
 import { logDiagnostic } from '../diagnostics'
 import { createIpcSenderPolicy } from './sender-policy'
 
@@ -36,6 +41,21 @@ type NavigationCommands = Pick<
 }
 
 type InternalNavigation = {
+  createTab(): IpcResponse<typeof ipcChannels.createTab>
+  // eslint-disable-next-line no-unused-vars -- Assinatura da ativação de aba.
+  activateTab(tabId: TabId): IpcResponse<typeof ipcChannels.activateTab>
+  // eslint-disable-next-line no-unused-vars -- Assinatura do fechamento voluntário de aba.
+  closeTab(tabId: TabId): Promise<IpcResponse<typeof ipcChannels.closeTab>>
+  // eslint-disable-next-line no-unused-vars -- Assinatura da reordenação das abas.
+  moveTab(...args: IpcArgs<typeof ipcChannels.moveTab>): IpcResponse<typeof ipcChannels.moveTab>
+  setTabPinned(
+    // eslint-disable-next-line no-unused-vars -- Assinatura da fixação de abas.
+    ...args: IpcArgs<typeof ipcChannels.setTabPinned>
+  ): IpcResponse<typeof ipcChannels.setTabPinned>
+  // eslint-disable-next-line no-unused-vars -- Assinatura do menu de contexto da aba.
+  openTabContextMenu(tabId: TabId): IpcResponse<typeof ipcChannels.openTabContextMenu>
+  reopenClosedTab(): Promise<IpcResponse<typeof ipcChannels.reopenClosedTab>>
+  getTabRegistry(): TabRegistrySnapshot
   getNavigationState(): ActiveNavigationSnapshot | null
   getInterfaceState(): InterfaceState | null
   confirmInterfaceReady(
@@ -83,6 +103,9 @@ export function registerIpcHandlers() {
       },
       navigationStateChanged(snapshot: ActiveNavigationSnapshot) {
         authorizedFrame()?.send(ipcEvents.navigationStateChanged, snapshot)
+      },
+      tabRegistryChanged(snapshot: TabRegistrySnapshot) {
+        authorizedFrame()?.send(ipcEvents.tabRegistryChanged, snapshot)
       },
       requestAddressBarFocus(): boolean {
         const frame = authorizedFrame()
@@ -153,6 +176,51 @@ export function registerIpcHandlers() {
     const snapshot = navigators.get(sender)?.getNavigationState()
     return snapshot ? { ok: true, value: snapshot } : ipcFailure('NAVIGATION_UNAVAILABLE')
   })
+  const removeCreateTab = handle(
+    ipcChannels.createTab,
+    isEmptyRequest,
+    (sender) => navigators.get(sender)?.createTab() ?? ipcFailure('TAB_CREATION_UNAVAILABLE')
+  )
+  const removeTabRegistry = handle(ipcChannels.getTabRegistry, isEmptyRequest, (sender) => {
+    const state = navigators.get(sender)?.getTabRegistry()
+    return state ? { ok: true, value: state } : ipcFailure('FORBIDDEN')
+  })
+  const removeActivateTab = handle(
+    ipcChannels.activateTab,
+    isTabIdRequest,
+    (sender, tabId) =>
+      navigators.get(sender)?.activateTab(tabId) ?? ipcFailure('TAB_ACTIVATION_UNAVAILABLE')
+  )
+  const removeCloseTab = handle(
+    ipcChannels.closeTab,
+    isTabIdRequest,
+    (sender, tabId) =>
+      navigators.get(sender)?.closeTab(tabId) ?? ipcFailure('TAB_CLOSURE_UNAVAILABLE')
+  )
+  const removeMoveTab = handle(
+    ipcChannels.moveTab,
+    isTabMoveRequest,
+    (sender, ...args) =>
+      navigators.get(sender)?.moveTab(...args) ?? ipcFailure('TAB_MOVE_UNAVAILABLE')
+  )
+  const removeSetTabPinned = handle(
+    ipcChannels.setTabPinned,
+    isTabPinRequest,
+    (sender, ...args) =>
+      navigators.get(sender)?.setTabPinned(...args) ?? ipcFailure('TAB_PIN_UNAVAILABLE')
+  )
+  const removeTabContextMenu = handle(
+    ipcChannels.openTabContextMenu,
+    isTabIdRequest,
+    (sender, tabId) =>
+      navigators.get(sender)?.openTabContextMenu(tabId) ??
+      ipcFailure('TAB_CONTEXT_MENU_UNAVAILABLE')
+  )
+  const removeReopenClosedTab = handle(
+    ipcChannels.reopenClosedTab,
+    isEmptyRequest,
+    (sender) => navigators.get(sender)?.reopenClosedTab() ?? ipcFailure('TAB_REOPEN_UNAVAILABLE')
+  )
   const removeRetry = handle(ipcChannels.retry, isNavigationRetryRequest, (sender, target) => {
     const navigation = navigators.get(sender)
     if (!navigation) return ipcFailure('NAVIGATION_UNAVAILABLE')
@@ -183,6 +251,14 @@ export function registerIpcHandlers() {
     authorizeInternalRenderer,
     dispose() {
       for (const remove of removePageControls) remove()
+      removeTabRegistry()
+      removeCloseTab()
+      removeMoveTab()
+      removeSetTabPinned()
+      removeTabContextMenu()
+      removeReopenClosedTab()
+      removeActivateTab()
+      removeCreateTab()
       removeRetry()
       removeNavigationState()
       removeAddressSubmission()

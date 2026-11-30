@@ -3,6 +3,7 @@ import type { AddressSubmissionResponse, NoxApi } from '../../shared/ipc'
 
 type AddressBarProps = {
   currentUrl: string
+  autoFocus?: boolean
   selectionVersion?: number
   // eslint-disable-next-line no-unused-vars -- A janela associa a seleção esperada ao envio.
   submitAddress?: (input: string) => Promise<AddressSubmissionResponse>
@@ -11,6 +12,7 @@ type AddressBarProps = {
 
 export function AddressBar({
   currentUrl,
+  autoFocus,
   selectionVersion,
   submitAddress,
   onFocusAddressBar
@@ -67,6 +69,7 @@ export function AddressBar({
         aria-label="Endereço ou pesquisa"
         aria-invalid={Boolean(error)}
         aria-describedby={error ? errorId : undefined}
+        autoFocus={autoFocus}
         autoComplete="off"
         dir="ltr"
         inputMode="url"

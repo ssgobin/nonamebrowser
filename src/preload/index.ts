@@ -9,12 +9,16 @@ import {
   isNavigationControlRequest,
   isNavigationInputRequest,
   isNavigationRetryRequest,
+  isTabIdRequest,
+  isTabMoveRequest,
+  isTabPinRequest,
   type IpcArgs,
   type IpcChannel,
   type IpcResponse,
   type NoxApi
 } from '../shared/ipc'
 import type { ActiveNavigationSnapshot } from '../shared/navigation-state'
+import type { TabRegistrySnapshot } from '../shared/tab-state'
 
 if (!process.sandboxed || !process.contextIsolated || !process.isMainFrame) {
   throw new Error('O preload interno exige sandbox e isolamento de contexto no frame principal.')
@@ -88,6 +92,38 @@ const api: NoxApi = {
     return () => {
       ipcRenderer.off(ipcEvents.focusAddressBar, receive)
     }
+  },
+  createTab(...args: unknown[]) {
+    return invoke(ipcChannels.createTab, args, isEmptyRequest)
+  },
+  getTabRegistry(...args: unknown[]) {
+    return invoke(ipcChannels.getTabRegistry, args, isEmptyRequest)
+  },
+  onTabRegistryChanged(listener) {
+    if (typeof listener !== 'function') return () => {}
+    const receive = (_event: IpcRendererEvent, snapshot: TabRegistrySnapshot) => listener(snapshot)
+    ipcRenderer.on(ipcEvents.tabRegistryChanged, receive)
+    return () => {
+      ipcRenderer.off(ipcEvents.tabRegistryChanged, receive)
+    }
+  },
+  activateTab(...args: unknown[]) {
+    return invoke(ipcChannels.activateTab, args, isTabIdRequest)
+  },
+  closeTab(...args: unknown[]) {
+    return invoke(ipcChannels.closeTab, args, isTabIdRequest)
+  },
+  moveTab(...args: unknown[]) {
+    return invoke(ipcChannels.moveTab, args, isTabMoveRequest)
+  },
+  setTabPinned(...args: unknown[]) {
+    return invoke(ipcChannels.setTabPinned, args, isTabPinRequest)
+  },
+  openTabContextMenu(...args: unknown[]) {
+    return invoke(ipcChannels.openTabContextMenu, args, isTabIdRequest)
+  },
+  reopenClosedTab(...args: unknown[]) {
+    return invoke(ipcChannels.reopenClosedTab, args, isEmptyRequest)
   }
 }
 

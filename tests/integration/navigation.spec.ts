@@ -220,9 +220,9 @@ test('sanitiza falhas da engine e mantém a view disponível para uma nova solic
     ok: true,
     value: { url: localPage.url }
   })
-  expect(
-    await application.evaluate(({ BaseWindow }) => BaseWindow.getAllWindows()[0].getTitle())
-  ).toBe('Nox Browser')
+  await expect
+    .poll(() => application.evaluate(({ BaseWindow }) => BaseWindow.getAllWindows()[0].getTitle()))
+    .toBe('Nox Browser — Fixture local')
 })
 
 test('uma solicitação válida substitui a anterior sem publicar falha obsoleta', async ({
@@ -239,7 +239,9 @@ test('uma solicitação válida substitui a anterior sem publicar falha obsoleta
       })
       return
     }
-    response.writeHead(200, { 'Content-Type': 'text/html' }).end('<h1>Última solicitação</h1>')
+    response
+      .writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' })
+      .end('<title>Última solicitação</title><h1>Última solicitação</h1>')
   })
   const listening = once(server, 'listening')
   server.listen(0, '127.0.0.1')
@@ -274,7 +276,7 @@ test('uma solicitação válida substitui a anterior sem publicar falha obsoleta
         expect(await contents.evaluate((view) => view.getURL())).toBe(latestUrl)
         expect(
           await application.evaluate(({ BaseWindow }) => BaseWindow.getAllWindows()[0].getTitle())
-        ).toBe('Nox Browser')
+        ).toBe('Nox Browser — Última solicitação')
         await expect(interfacePage.getByRole('alert')).toHaveCount(0)
       } finally {
         await contents.dispose()

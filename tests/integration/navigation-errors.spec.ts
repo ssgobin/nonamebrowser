@@ -61,7 +61,7 @@ test('mostra o destino final com falha de conexão e restaura a view após tenta
         application.evaluate(({ BaseWindow }) => {
           const [window] = BaseWindow.getAllWindows()
           const [internal, external] = window.contentView.children
-          return internal.getBounds().height === 112 && external.getVisible()
+          return internal.getBounds().height === 144 && external.getVisible()
         })
       )
       .toBe(true)

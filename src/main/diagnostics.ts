@@ -9,7 +9,9 @@ const events = {
   interfaceRendererGone: ['warn', 'O renderer interno foi encerrado inesperadamente.'],
   preloadFailed: ['error', 'Falha ao carregar o preload interno.'],
   interfaceConsoleError: ['error', 'Erro no console da interface interna.'],
+  windowCloseCheckFailed: ['warn', 'Não foi possível consultar a página para encerrar a janela.'],
   browsingRecoveryFailed: ['warn', 'Não foi possível recriar a view de navegação.'],
+  tabLinkOpenFailed: ['warn', 'Não foi possível abrir o link em uma aba.'],
   browsingRendererGone: ['warn', 'O renderer da view de navegação foi encerrado.']
 } as const
 

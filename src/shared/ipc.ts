@@ -1,9 +1,11 @@
 import type {
   ActiveNavigationSnapshot,
   BrowsingRecoveryTarget,
-  NavigationCommandTarget
+  NavigationCommandTarget,
+  TabId
 } from './navigation-state'
 import type { InterfaceReadyConfirmation, InterfaceState } from './interface-readiness'
+import type { TabRegistrySnapshot } from './tab-state'
 
 export const ipcChannels = {
   getAppVersion: 'app:get-version',
@@ -17,11 +19,20 @@ export const ipcChannels = {
   reloadIgnoringCache: 'navigation:reload-ignoring-cache',
   stopLoading: 'navigation:stop-loading',
   retry: 'navigation:retry',
-  getNavigationState: 'navigation:get-state'
+  getNavigationState: 'navigation:get-state',
+  createTab: 'tabs:create',
+  activateTab: 'tabs:activate',
+  closeTab: 'tabs:close',
+  moveTab: 'tabs:move',
+  setTabPinned: 'tabs:set-pinned',
+  openTabContextMenu: 'tabs:open-context-menu',
+  reopenClosedTab: 'tabs:reopen-closed',
+  getTabRegistry: 'tabs:get-registry'
 } as const
 
 export const ipcEvents = {
   navigationStateChanged: 'navigation:state-changed',
+  tabRegistryChanged: 'tabs:registry-changed',
   focusAddressBar: 'interface:focus-address-bar'
 } as const
 
@@ -34,6 +45,16 @@ const errorMessages = {
   NAVIGATION_CANCELLED: 'O carregamento foi interrompido.',
   NAVIGATION_FAILED: 'Não foi possível carregar a página.',
   STALE_INTERFACE_STATE: 'A confirmação da interface não corresponde ao estado atual.',
+  TAB_CREATION_UNAVAILABLE: 'Não é possível abrir uma aba neste momento.',
+  TAB_CREATION_FAILED: 'Não foi possível abrir uma nova aba.',
+  TAB_ACTIVATION_UNAVAILABLE: 'Não foi possível ativar esta aba.',
+  TAB_CLOSURE_UNAVAILABLE: 'Não foi possível fechar esta aba.',
+  TAB_MOVE_UNAVAILABLE: 'Não foi possível mover esta aba para essa posição.',
+  TAB_ORDER_CHANGED: 'A ordem das abas mudou. Tente mover a aba novamente.',
+  TAB_PIN_UNAVAILABLE: 'Não foi possível alterar a fixação desta aba.',
+  TAB_CONTEXT_MENU_UNAVAILABLE: 'Não foi possível abrir o menu desta aba.',
+  TAB_REOPEN_UNAVAILABLE: 'Não é possível reabrir uma aba neste momento.',
+  TAB_REOPEN_FAILED: 'Não foi possível carregar a aba fechada. Tente novamente.',
   INTERNAL_ERROR: 'Não foi possível concluir a operação.'
 } as const
 
@@ -65,6 +86,17 @@ type IpcContract = {
     value: boolean
   }
   [ipcChannels.getNavigationState]: { args: []; value: ActiveNavigationSnapshot }
+  [ipcChannels.createTab]: { args: []; value: { tabId: TabId } }
+  [ipcChannels.activateTab]: { args: [tabId: TabId]; value: true }
+  [ipcChannels.closeTab]: { args: [tabId: TabId]; value: boolean }
+  [ipcChannels.moveTab]: {
+    args: [tabId: TabId, index: number, orderVersion: number]
+    value: boolean
+  }
+  [ipcChannels.setTabPinned]: { args: [tabId: TabId, pinned: boolean]; value: boolean }
+  [ipcChannels.openTabContextMenu]: { args: [tabId: TabId]; value: true }
+  [ipcChannels.reopenClosedTab]: { args: []; value: { tabId: TabId } | null }
+  [ipcChannels.getTabRegistry]: { args: []; value: TabRegistrySnapshot }
 }
 
 export type IpcChannel = keyof IpcContract
@@ -80,6 +112,27 @@ export type AddressSubmissionResponse = IpcResponse<typeof ipcChannels.submitAdd
 const maxNavigationInputLength = 2_097_152
 
 export interface NoxApi {
+  createTab(): Promise<IpcResponse<typeof ipcChannels.createTab>>
+  // eslint-disable-next-line no-unused-vars -- Assinatura pública da ponte.
+  activateTab(tabId: TabId): Promise<IpcResponse<typeof ipcChannels.activateTab>>
+  // eslint-disable-next-line no-unused-vars -- Assinatura pública da ponte.
+  closeTab(tabId: TabId): Promise<IpcResponse<typeof ipcChannels.closeTab>>
+  moveTab(
+    // eslint-disable-next-line no-unused-vars -- Assinatura pública da ponte.
+    ...args: IpcArgs<typeof ipcChannels.moveTab>
+  ): Promise<IpcResponse<typeof ipcChannels.moveTab>>
+  setTabPinned(
+    // eslint-disable-next-line no-unused-vars -- Assinatura pública da ponte.
+    ...args: IpcArgs<typeof ipcChannels.setTabPinned>
+  ): Promise<IpcResponse<typeof ipcChannels.setTabPinned>>
+  // eslint-disable-next-line no-unused-vars -- Assinatura pública da ponte.
+  openTabContextMenu(tabId: TabId): Promise<IpcResponse<typeof ipcChannels.openTabContextMenu>>
+  reopenClosedTab(): Promise<IpcResponse<typeof ipcChannels.reopenClosedTab>>
+  getTabRegistry(): Promise<IpcResponse<typeof ipcChannels.getTabRegistry>>
+  onTabRegistryChanged(
+    // eslint-disable-next-line no-unused-vars -- Assinatura pública da ponte.
+    listener: (snapshot: TabRegistrySnapshot) => void
+  ): () => void
   getAppVersion(): Promise<IpcResponse<GetAppVersionChannel>>
   getInterfaceState(): Promise<IpcResponse<typeof ipcChannels.getInterfaceState>>
   confirmInterfaceReady(
@@ -115,6 +168,32 @@ export interface NoxApi {
   onFocusAddressBar(listener: () => void): () => void
 }
 
+function isTabId(value: unknown): value is TabId {
+  return typeof value === 'string' && /^tab:[a-z0-9-]{1,64}$/.test(value)
+}
+
+export function isTabIdRequest(args: unknown[]): args is [TabId] {
+  return args.length === 1 && isTabId(args[0])
+}
+
+export function isTabMoveRequest(args: unknown[]): args is IpcArgs<typeof ipcChannels.moveTab> {
+  const [tabId, index, orderVersion] = args
+  return (
+    args.length === 3 &&
+    isTabId(tabId) &&
+    typeof index === 'number' &&
+    Number.isSafeInteger(index) &&
+    index >= 0 &&
+    typeof orderVersion === 'number' &&
+    Number.isSafeInteger(orderVersion) &&
+    orderVersion >= 0
+  )
+}
+
+export function isTabPinRequest(args: unknown[]): args is IpcArgs<typeof ipcChannels.setTabPinned> {
+  return args.length === 2 && isTabId(args[0]) && typeof args[1] === 'boolean'
+}
+
 function isSelectionTarget(
   value: unknown
 ): value is NavigationCommandTarget | BrowsingRecoveryTarget {
@@ -123,8 +202,7 @@ function isSelectionTarget(
   const { tabId, viewId, selectionVersion } = value as Record<string, unknown>
 
   return (
-    typeof tabId === 'string' &&
-    /^tab:[a-z0-9-]{1,64}$/.test(tabId) &&
+    isTabId(tabId) &&
     (viewId === null || (typeof viewId === 'string' && /^view:[a-z0-9-]{1,64}$/.test(viewId))) &&
     typeof selectionVersion === 'number' &&
     Number.isSafeInteger(selectionVersion) &&
